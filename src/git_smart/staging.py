@@ -39,7 +39,7 @@ def tracked_units(repo, path):
         raise SmartError("A changed submodule requires manual staging.")
     hunks = list(HUNK.finditer(patch))
     header = patch[:hunks[0].start()] if hunks else patch
-    if not hunks or re.search(rb"(?m)^(?:old mode|new mode|deleted file mode|new file mode|index .* 120000)$", header):
+    if not hunks or re.search(rb"(?m)^(?:(?:old mode|new mode|deleted file mode|new file mode) [0-9]+|index .* 120000)$", header):
         preview = patch.split(b"\nGIT binary patch\n", 1)[0]
         return [Unit(identify(path, "file", patch), path, "file", preview, patch)]
     # Index object IDs describe the full working-tree result and do not belong

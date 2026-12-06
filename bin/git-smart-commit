@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve().parents[1] / "src")); from git_smart.cli import main; sys.exit(main("commit"))' "$0" "$@"

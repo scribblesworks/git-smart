@@ -1,0 +1,293 @@
+"""Shared command-line workflows."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+from . import commit, staging, ui
+from .backends import backend
+from .config import settings
+from .git import Repo, SmartError, decode
+from .models import validate
+from .safety import check_context
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def parser(action):
+    options = argparse.ArgumentParser(prog=f"git smart-{action}")
+    for flag, description in {
+        "dry-run": "analyze without changing Git state",
+        "yes": "execute the recommended action if there are no warnings",
+        "json": "write structured results to stdout",
+        "verbose": "show repository analysis counts",
+        "debug": "show additional redacted diagnostics",
+    }.items():
+        options.add_argument(f"--{flag}", action="store_true", help=description)
+    options.add_argument("--backend", choices=["codex", "openai_compatible"])
+    options.add_argument("--model")
+    options.add_argument("--allow-sensitive", action="store_true",
+                         help="authorize sending input flagged as sensitive")
+    if action == "add":
+        options.add_argument("--all", action="store_true", help="show all groups for selection")
+        options.add_argument("--interactive", action="store_true", help="open unit selection before approval")
+        options.add_argument("paths", nargs="*", help="starting paths relative to the current directory")
+    else:
+        options.add_argument("--amend", action="store_true", help="amend HEAD explicitly")
+    return options
+
+
+def analyze(action, args, config, context, paths, interactive, guidance=""):
+    name, options, limit, exclusions = config
+    schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
+    instruction = (ROOT / "prompts" / f"smart-{action}.md").read_text()
+    payload = json.dumps({"user_guidance": guidance, "untrusted_repository_data": context},
+                         ensure_ascii=True)
+    check_context(payload, paths, limit, exclusions, args.allow_sensitive)
+    if args.allow_sensitive:
+        print("Warning: sensitive-content override enabled.", file=sys.stderr)
+    print(f"Analyzing {'working tree and index' if action == 'add' else 'staged changes'} ({name})…",
+          file=sys.stderr, flush=True)
+    if args.verbose or args.debug:
+        print(f"Context: {len(payload.encode())} bytes, {len(set(paths))} paths.",
+              file=sys.stderr)
+    if args.debug:
+        print(f"Configured context limit: {limit} bytes.", file=sys.stderr)
+    provider = backend(name, options)
+    while True:
+        try:
+            result = provider.analyze(instruction + "\n\n" + payload, schema)
+            validate(result, schema)
+            return result
+        except SmartError:
+            if not interactive:
+                raise
+            print("AI request failed or the response was invalid.", file=sys.stderr)
+            if ui.ask("[R] Retry  [Q] Cancel [Q]: ", "q").lower() != "r":
+                raise
+
+
+def report(args, data, human):
+    if args.json:
+        print(json.dumps(data, ensure_ascii=True))
+    else:
+        print(human)
+
+
+def show_groups(plan, groups, recommended, seeds, show_all):
+    totals = Counter(unit.path for unit in plan.units)
+    print(f"Found {len(groups)} logical change group(s).")
+    if plan.staged_paths:
+        print("Currently staged: " + ", ".join(repr(path) for path in plan.staged_paths))
+    for number, group in enumerate(groups.values(), 1):
+        selected = set(group["units"])
+        counts = Counter(unit.path for unit in plan.units if unit.id in selected)
+        marker = " (recommended)" if group["id"] == recommended else ""
+        print(f"\n[{number}] {ui.clean(group['description'])}{marker}")
+        if marker or show_all:
+            for path, count in counts.items():
+                outside = seeds and not any(
+                    seed == "." or path == seed or path.startswith(seed + "/") for seed in seeds
+                )
+                partial = count != totals[path]
+                detail = f" ({count} of {totals[path]} hunks)" if partial else " (full file)"
+                prefix = ui.color("~", 33) if partial else ui.color("+", 32)
+                print(f"  {prefix} {path!r}{detail}" + (" [outside starting paths]" if outside else ""))
+            if group["depends_on"]:
+                print("  Depends on: " + ", ".join(ui.clean(dep) for dep in group["depends_on"]))
+            print("  " + ui.clean(group["reasoning"]))
+    print()
+
+
+def pick_units(repo, plan, ids):
+    chosen = set(ids)
+    while True:
+        for index, unit in enumerate(plan.units, 1):
+            mark = "x" if unit.id in chosen else " "
+            print(f"[{mark}] {index}. {unit.path!r} ({unit.kind})")
+        answer = ui.ask("Number toggles  [D number] Review  [Enter] Done  [Q] Cancel: ")
+        if answer.lower() == "q":
+            return None
+        if not answer:
+            return chosen
+        parts = answer.split()
+        if len(parts) == 2 and parts[0].lower() == "d" and parts[1].isdigit():
+            index = int(parts[1])
+            if 1 <= index <= len(plan.units):
+                ui.pager(repo, decode(plan.units[index - 1].preview))
+        elif answer.isdigit() and 1 <= int(answer) <= len(plan.units):
+            chosen.symmetric_difference_update({plan.units[int(answer) - 1].id})
+
+
+def smart_add(repo, args, config, interactive):
+    limit = config[2]
+    seeds = []
+    for path in args.paths:
+        seed = os.path.relpath(os.path.abspath(path), repo.root)
+        if seed == ".." or seed.startswith("../"):
+            raise SmartError("Starting paths must be inside the repository.")
+        seeds.append(seed)
+    while True:
+        plan = staging.StagePlan.capture(repo, limit)
+        if not plan.units:
+            report(args, {"status": "empty"}, "No unstaged changes to analyze.")
+            return 1
+        paths = [*plan.staged_paths, *(unit.path for unit in plan.units)]
+        result = analyze("add", args, config, plan.context(seeds), paths, interactive)
+        groups = staging.select_groups(result, plan.units)
+        recommended = result["recommended"]
+        warnings = list(result["warnings"])
+        if result["staged_unrelated"]:
+            warnings.append("Existing staged changes appear to contain unrelated concerns.")
+        ambiguous = set(result["ambiguous"])
+        if ambiguous:
+            warnings.append("Some units may contain adjacent, inseparable changes. Review whole units or use git add -p manually.")
+        if not args.json:
+            show_groups(plan, groups, recommended, seeds, args.all)
+            for warning in warnings:
+                print(ui.color("Warning: " + ui.clean(warning), 33))
+        data = {"status": "analysis", "analysis": result, "warnings": warnings,
+                "starting_paths": seeds, "staged_paths": plan.staged_paths,
+                "units": [{"id": u.id, "path": u.path, "kind": u.kind} for u in plan.units]}
+        if args.dry_run or not (interactive or args.yes):
+            if args.json:
+                print(json.dumps(data))
+            return 0
+        group = groups.get(recommended)
+        chosen = set(group["units"]) if group else set()
+        if args.yes:
+            if not group or warnings or group["depends_on"]:
+                raise SmartError("Automatic staging requires a recommendation without warnings or dependencies.")
+        else:
+            while True:
+                hint = " [recommended]" if group else ""
+                answer = ui.ask(f"Number selects  [D] Diff  [H] Hunks  [R] Reanalyze  [Q] Cancel{hint}: ").lower()
+                if answer in ("r", "q"):
+                    break
+                if answer == "d":
+                    patch = staging.selected_patch(unit for unit in plan.units if unit.id in chosen)
+                    additions = [f"{unit.path!r}\n{decode(unit.preview)}" for unit in plan.units
+                                 if unit.id in chosen and unit.kind == "new"]
+                    ui.pager(repo, "\n".join([decode(patch), *additions]))
+                    continue
+                if answer.isdigit() and 1 <= int(answer) <= len(groups):
+                    group = list(groups.values())[int(answer) - 1]
+                    chosen = set(group["units"])
+                elif answer not in ("", "h", "y"):
+                    continue
+                if answer == "h" or args.interactive:
+                    refined = pick_units(repo, plan, chosen)
+                    if refined is None:
+                        continue
+                    chosen = refined
+                if not chosen:
+                    continue
+                if group and group["depends_on"]:
+                    print("Warning: the selected group has prerequisites.")
+                if chosen & ambiguous:
+                    print("Warning: the selection includes ambiguous whole units.")
+                print("Selected units:")
+                for unit in plan.units:
+                    if unit.id in chosen:
+                        print(f"  {unit.path!r} ({unit.kind})")
+                if ui.ask("Stage these units? [y/N]: ", "n").lower() == "y":
+                    break
+            if answer == "q":
+                return 130
+            if answer == "r":
+                continue
+        staging.stage(repo, plan, chosen, limit)
+        data.update(status="staged", staged_units=sorted(chosen))
+        report(args, data, ui.color(f"Staged {len(chosen)} unit(s).", 32))
+        return 0
+
+
+def smart_commit(repo, args, config, interactive):
+    guidance = ""
+    while True:
+        plan = commit.CommitPlan.capture(repo, args.amend)
+        if not plan.diff and not args.amend:
+            report(args, {"status": "empty"}, "Nothing is staged. Use git sa or git add.")
+            return 1
+        response = analyze("commit", args, config, plan.context(repo), plan.paths,
+                           interactive, guidance)
+        proposed = commit.message(response)
+        warnings = [*response["warnings"], *response["concerns"]]
+        if plan.published:
+            warnings.append("A remote-tracking branch contains HEAD.")
+        data = {"status": "analysis", "message": proposed, "analysis": response,
+                "warnings": warnings}
+        if not args.json:
+            print(f"\nProposed commit message\n\n{proposed}")
+            for warning in warnings:
+                print(ui.color("Warning: " + ui.clean(warning), 33))
+        if args.dry_run or not (interactive or args.yes):
+            if args.json:
+                print(json.dumps(data))
+            return 0
+        if args.yes and warnings:
+            raise SmartError("Automatic commit is disabled when warnings are present.")
+        if interactive:
+            while True:
+                commit_option = "[C] Continue despite warnings" if warnings else "[Y] Commit"
+                answer = ui.ask(f"{commit_option}  [E] Edit  [R] Regenerate  [D] Diff  [Q] Cancel: ",
+                                "q" if warnings else "y").lower()
+                if answer == "q":
+                    return 130
+                if answer == "r":
+                    guidance = ui.ask("Additional guidance (optional): ")
+                    break
+                if answer == "d":
+                    ui.pager(repo, decode(plan.diff))
+                if answer == "e":
+                    proposed = commit.validate_message(ui.edit(repo, proposed))
+                    print("\n" + proposed)
+                if answer == ("c" if warnings else "y"):
+                    break
+            if answer == "r":
+                continue
+        if commit.CommitPlan.capture(repo, args.amend) != plan:
+            raise SmartError("Repository changed since analysis. Reanalyze.")
+        result = subprocess.run(
+            ["git", "commit", *(["--amend"] if args.amend else []), "-F", "-"],
+            cwd=repo.root, input=proposed.encode(), stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if not args.json:
+            for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
+                if output:
+                    print(ui.clean(decode(output)), file=stream, end="")
+        if result.returncode:
+            raise SmartError(f"Git commit failed (exit {result.returncode}).")
+        head = repo.revision("HEAD").decode()
+        actual = decode(repo.git("log", "-1", "--format=%B")).strip() + "\n"
+        data.update(status="committed", commit=head, message=actual)
+        report(args, data, ui.color(f"Commit confirmed: {head[:12]}", 32))
+        return 0
+
+
+def main(action):
+    options = parser(action)
+    args = options.parse_args()
+    if action == "add" and args.yes and (args.all or args.interactive):
+        options.error("--yes cannot be combined with --all or --interactive")
+    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and not (args.json or args.yes or args.dry_run))
+    try:
+        config = settings(action, args)
+        return {"add": smart_add, "commit": smart_commit}[action](
+            Repo(), args, config, interactive
+        )
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    except (SmartError, OSError) as exc:
+        error = str(exc) if isinstance(exc, SmartError) else "A required file or executable could not be accessed."
+        if args.json:
+            print(json.dumps({"status": "error", "error": error}))
+        print(f"Error: {error}", file=sys.stderr)
+        return 2

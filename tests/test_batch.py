@@ -224,8 +224,42 @@ fi''')
                 self.assertEqual(self.remote_head(remote), start)
             else:
                 self.assertIn("Publication pushed", output)
+                self.assertIn("Writing objects:", output)
                 self.assertEqual(self.remote_head(remote), self.git("rev-parse", "HEAD"))
             self.write("c", "extra\n")
+
+    def test_native_push_shows_remote_rejection_and_keeps_commits_local(self):
+        self.seed({"base": "initial\n"})
+        remote = self.bare()
+        original_tip = self.remote_head(remote)
+        self.edits()
+        hook = remote / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'Fixture rejected the update' >&2\nexit 1\n")
+        hook.chmod(0o755)
+
+        output = self.terminal("batch", [], args=("--auto", "--push"), code=3)
+        self.assertIn("remote: Fixture rejected the update", output)
+        self.assertIn("[remote rejected]", output)
+        self.assertIn("Publication blocked", output)
+        self.assertLess(output.index("[remote rejected]"), output.index("Publication blocked"))
+        self.assertEqual(self.remote_head(remote), original_tip)
+        self.assertEqual(self.git("show", "HEAD:b"), b"second\n")
+
+    def test_quiet_and_json_push_suppress_transfer_progress_on_a_terminal(self):
+        self.seed({"base": "initial\n"})
+        remote = self.bare()
+        for mode in ("--quiet", "--json"):
+            with self.subTest(mode=mode):
+                self.write("a", mode + "\n")
+                output = self.terminal("batch", [], args=("--auto", "--push", mode))
+                self.assertNotIn("Writing objects:", output)
+                if mode == "--json":
+                    # The PTY combines stdout with native Git commit output on stderr.
+                    document, = (line for line in output.splitlines() if line.startswith("{"))
+                    self.assertEqual(json.loads(document)["publication"]["status"], "pushed")
+                else:
+                    self.assertIn("Publication pushed", output)
+                self.assertEqual(self.remote_head(remote), self.git("rev-parse", "HEAD"))
 
     def test_push_blocks_missing_remote_and_upstream_then_creates_explicitly(self):
         self.seed({"base": "initial\n"})

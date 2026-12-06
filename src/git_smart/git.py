@@ -16,7 +16,8 @@ class SmartError(Exception):
         self.category = category
 
 
-def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True, interactive=False, local_objects=False):
+def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True,
+            interactive=False, local_objects=False, live_output=False):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     if local_objects:
         env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
@@ -29,8 +30,8 @@ def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True, 
     pathspec_options = ["--literal-pathspecs"] if literal else []
     result = subprocess.run(
         ["git", *pathspec_options, *args], cwd=cwd, env=env,
-        input=data, stdout=subprocess.PIPE,
-        stderr=interactive_stderr() if interactive else subprocess.PIPE,
+        input=data, stdout=None if live_output else subprocess.PIPE,
+        stderr=None if live_output else interactive_stderr() if interactive else subprocess.PIPE,
     )
     if check and result.returncode:
         raise SmartError(f"Git {args[0]} failed (exit {result.returncode}).")

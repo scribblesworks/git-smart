@@ -593,6 +593,11 @@ review or by explicit exclusion can remain local. A refused or failed push
 returns exit status `3` and preserves the local commits. Use `--no-push` to
 override a configured publication default.
 
+On an interactive terminal, Git displays its progress, remote messages, and
+branch updates directly. Git Smart pauses its terminal animations during the
+push and displays the publication summary afterward. Quiet and JSON modes
+suppress transfer progress.
+
 ### Batch configuration
 
 Set these in the trusted user configuration. Command-line flags take

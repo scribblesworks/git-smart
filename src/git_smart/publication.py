@@ -71,18 +71,19 @@ def outgoing(repo, base, head):
     return decode(repo.git("log", "--reverse", "--format=%H %s", *revisions, "--")).splitlines()
 
 
-def publish(repo, target, expected_base, head, set_upstream):
+def publish(repo, target, expected_base, head, set_upstream, *, live_output=False):
     if destination(repo, target.remote, set_upstream) != target or repo.revision("HEAD") != head:
         raise SmartError("Publication target or local HEAD changed. Review the branch before pushing.")
     if advertised(repo, target) != expected_base:
         raise SmartError("Remote changed after publication review. Review the outgoing commits again.")
     if not expected_base and not set_upstream:
         raise SmartError("Remote branch is missing. Use --set-upstream to authorize creation.")
+    output_options = [] if live_output else ["--porcelain", "--no-progress"]
     result = run_git(
         ["-c", f"remote.{target.remote}.mirror=false", "-c", "push.pushOption=",
-         "push", "--porcelain", "--no-progress", "--no-force", "--no-follow-tags", "--recurse-submodules=no",
+         "push", *output_options, "--no-force", "--no-follow-tags", "--recurse-submodules=no",
          "--", target.remote, f"{head.decode()}:{target.ref}"],
-        cwd=repo.root, check=False, interactive=True,
+        cwd=repo.root, check=False, interactive=True, live_output=live_output,
     )
     if result.returncode:
         raise SmartError("Git push failed or was rejected. Check the remote, authentication and pre-push hook.")

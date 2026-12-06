@@ -107,10 +107,12 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
                     elif answer in ("l", "q"):
                         info.update(status="left_local")
                         return 0
-        if not args.json and not args.presentation.silent:
+        human_output = not args.json and not args.presentation.silent
+        if human_output:
             ui.Display().text(f"Pushing to {target.label()}…")
         with external(activity=args.activity, restore_cursor=not args.json):
-            publication.publish(repo, target, base, head, args.set_upstream)
+            publication.publish(repo, target, base, head, args.set_upstream,
+                                live_output=human_output and sys.stderr.isatty())
         info.update(status="pushed")
         return 0
     except SmartError as exc:

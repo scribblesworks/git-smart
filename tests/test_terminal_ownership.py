@@ -83,6 +83,10 @@ printf 'Publication authorized.\\n' >&3
             session.send("y")
             end = session.read("Publication pushed:")
             self.assertIn("Publication authorized.", end)
+            for message in ("Enumerating objects:", "Counting objects:", "Compressing objects:",
+                            "Writing objects:", "To ", "->"):
+                self.assertIn(message, end)
+            self.assertNotIn(CLEAR, end)
             session.read("Fixture shell: terminal returned.")
             session.read()
         finally:

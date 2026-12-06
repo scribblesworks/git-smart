@@ -153,12 +153,12 @@ class BatchRecoveryTest(test_git_smart.GitFixture):
         output = self.terminal("batch", [], args=("--dry-run",))
         self.assertIn("Requesting a targeted correction (attempt 1 of 2)", output)
         self.assertIn("Plan validation passed.", output)
-        self.assertIn("Found 2 logical change group(s).", output)
+        self.assertIn("2 logical change groups", output)
         if self.show_demo:
             print(output)
         self.mode.write_text("unknown-unit")
         output = self.terminal("batch", [
-            ("Single-group smart add", "s"), ("Number selects", "q"),
+            ("Single-group smart add", "s"), ("Selection [Q]", "q"),
         ], args=("--repair-attempts", "0", "--personality", "agent86"), code=130)
         self.assertIn("No changes have been staged or committed by Git Smart.", output)
         self.assertIn("Analyzing working tree and index", output)

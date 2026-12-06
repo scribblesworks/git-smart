@@ -117,12 +117,12 @@ token = "fixture-private-value"
 
     def test_interactive_menu_toggles_and_enumerated_input(self):
         output = self.terminal("batch", [
-            ("[E] Edit file", "4"), ("[E] Edit file", "1"),
-            ("leave blank to cancel", "classic"), ("[E] Edit file", "q"),
+            ("Selection [Q]", "4"), ("Selection [Q]", "1"),
+            ("leave blank to cancel", "classic"), ("Selection [Q]", "q"),
         ], args=("config",))
-        self.assertIn("CONTROL Configuration", output)
+        self.assertIn("Configuration", output)
         self.assertIn("Activity spinner: enabled → disabled", output)
-        self.assertIn("Git Smart Configuration", output)
+        self.assertGreaterEqual(output.count("\nConfiguration\n"), 2)
         self.assertFalse(self.capture.exists())
         if self.show_demo:
             print(output)

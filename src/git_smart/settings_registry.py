@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from .git import SmartError
 from .personality import MODES, SOURCES
+from .warning_policy import DEFAULTS, LEVELS
 
 BACKENDS = ("codex", "openai_compatible")
 
@@ -67,6 +68,7 @@ SETTINGS = {
     "ui.spinner": boolean(True, "Activity spinner", "GIT_SMART_SPINNER", "spinner"),
     "ui.terminal_title": boolean(True, "Terminal title animation", "GIT_SMART_TERMINAL_TITLE", "title"),
     "ui.show_elapsed_time": boolean(True, "Elapsed time", "GIT_SMART_SHOW_ELAPSED_TIME", "elapsed-time"),
+    "ui.file_list_limit": Setting(int, 6, "Plan file list limit", bounds=(1, 100), flag="file-list-limit"),
     "general.backend": Setting(str, "codex", "Default backend", BACKENDS, env="GIT_SMART_BACKEND",
                                flag="backend", authorization="Changes where repository context may be sent."),
     "general.context_bytes": Setting(int, 64000, "Context limit", bounds=(1, 2**63 - 1),
@@ -92,6 +94,11 @@ SETTINGS = {
     "backends.openai_compatible.response_format": Setting(
         str, "json_schema", "Compatible API response format", ("json_schema", "json_object")),
 }
+for category, default in DEFAULTS.items():
+    SETTINGS[f"smart.warnings.{category}"] = Setting(
+        str, default, category.replace("_", " ").capitalize() + " severity", LEVELS,
+    )
+
 for section in ("smart", "smart_add", "smart_commit"):
     SETTINGS[f"{section}.backend"] = Setting(
         str, None, "Command backend", BACKENDS, env="GIT_SMART_BACKEND", flag="backend",

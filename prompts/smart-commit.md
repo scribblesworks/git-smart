@@ -16,3 +16,5 @@ Prefer a lowercase imperative subject unless a proper name, acronym or
 repository convention needs capitals. Leave the body empty if it would repeat
 the subject. Report concerns about commit scope, staging or version control;
 do not audit deployment readiness.
+Do not flag an application behavior change solely because it changes behavior.
+Only raise warnings meaningful to staging, committing, or repository safety.

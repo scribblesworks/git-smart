@@ -12,7 +12,7 @@ from pathlib import Path
 from . import batch, batch_cli, commit, config_cli, planning, staging, ui
 from .backends import backend
 from .activity import Activity
-from .config import batch_settings, read_config, settings, ui_settings
+from .config import batch_settings, read_config, settings, ui_settings, warning_settings
 from .git import Repo, SmartError, decode
 from .models import SchemaError, validate
 from .personality import MODES, Personality
@@ -43,8 +43,10 @@ def parser(action):
     for key, setting in SETTINGS.items():
         if not key.startswith("ui.") or key == "ui.personality":
             continue
+        if action != "batch" and key == "ui.file_list_limit":
+            continue
         kwargs = ({"action": argparse.BooleanOptionalAction} if setting.kind is bool
-                  else {"choices": setting.choices})
+                  else {"type": int} if setting.kind is int else {"choices": setting.choices})
         options.add_argument("--" + setting.flag, default=None, help=setting.label, **kwargs)
     options.add_argument("--allow-sensitive", action="store_true",
                          help="authorize sending input flagged as sensitive")
@@ -100,13 +102,13 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
             if repair:
                 label = f"Repairing plan ({repair_progress})"
             details = f"Backend: {name} / timeout: {provider.timeout:g}s"
-            with args.activity.run(label, phase="repair" if repair else action, detail=details) as update:
+            with args.activity.run(label, detail=details) as update:
                 raw = provider.analyze(
                     instruction + "\n\n" + payload, response_schema,
                     on_retry=lambda attempt, total: update(f"{details} / retry {attempt}/{total}"),
                 )
             result = args.presentation.separate(raw)
-            with args.activity.run("Validating response", phase="validate"):
+            with args.activity.run("Validating response"):
                 validate(result, schema)
             return result
         except SmartError as exc:
@@ -129,35 +131,39 @@ def report(args, data, human):
 def show_groups(plan, groups, recommended, seeds, show_all):
     totals = Counter(unit.path for unit in plan.units)
     by_path = {unit.path: unit for unit in plan.units}
-    print(f"Found {len(groups)} logical change group(s).")
+    out = ui.Display()
+    out.heading("Proposed staging groups", blank=True)
+    out.text(ui.count_label(len(groups), "logical change group"))
     if plan.staged_paths:
-        print("Currently staged: " + ", ".join(repr(path) for path in plan.staged_paths))
+        out.text(", ".join(ui.filename(path) for path in plan.staged_paths), prefix="Currently staged: ")
+    numbers = {key: number for number, key in enumerate(groups, 1)}
     for number, group in enumerate(groups.values(), 1):
         selected = set(group["units"])
         counts = Counter(unit.path for unit in plan.units if unit.id in selected)
         marker = " (recommended)" if group["id"] == recommended else ""
-        print(f"\n[{number}] {ui.clean(group['description'])}{marker}")
+        out.blank()
+        out.text(group["description"] + marker, prefix=f"[{number}] ", role="subject", prefix_role="key")
         if marker or show_all:
             for path, count in counts.items():
                 outside = seeds and not any(
                     seed == "." or path == seed or path.startswith(seed + "/") for seed in seeds
                 )
-                partial = count != totals[path]
-                detail = f" ({count} of {totals[path]} hunks)" if partial else " (full file)"
                 unit = by_path[path]
-                if partial:
-                    prefix = ui.color("~", 33)
+                if count < totals[path]:
+                    detail = f" ({count} of {ui.count_label(totals[path], 'hunk')})"
                 elif unit.kind == "new":
-                    prefix = ui.color("+", 32)
+                    detail = " (new)"
                 elif b"\ndeleted file mode " in unit.patch:
-                    prefix = ui.color("-", 31)
+                    detail = " (deleted)"
                 else:
-                    prefix = "~"
-                print(f"  {prefix} {path!r}{detail}" + (" [outside starting paths]" if outside else ""))
-            if group["depends_on"]:
-                print("  Depends on: " + ", ".join(ui.clean(dep) for dep in group["depends_on"]))
-            print("  " + ui.clean(group["reasoning"]))
-    print()
+                    detail = " (full file)"
+                out.text(ui.filename(path) + detail + (" [outside starting paths]" if outside else ""),
+                         prefix="    ", role="file")
+            for dependency in group["depends_on"]:
+                out.text(f"[{numbers[dependency]}] {groups[dependency]['description']}",
+                         prefix="    Depends on ", role="dependency")
+            out.text(group["reasoning"], prefix="    ")
+    out.blank()
 
 
 def pick_units(repo, plan, ids):
@@ -196,7 +202,7 @@ def smart_add(repo, args, config, interactive):
         path == "." or seed == path or seed.startswith(path + "/") for path in excluded
     )]
     while True:
-        with args.activity.run("Inspecting working tree", phase="repository"):
+        with args.activity.run("Inspecting working tree"):
             plan = staging.StagePlan.capture(repo, limit, excluded)
         if not plan.units:
             report(args, {"status": "empty"}, "No unstaged changes to analyze.")
@@ -217,13 +223,9 @@ def smart_add(repo, args, config, interactive):
             if not (args.presentation.silent and args.yes and not args.dry_run):
                 show_groups(plan, groups, recommended, seeds, args.all)
             for warning in warnings:
-                print(ui.color("Warning: " + ui.clean(warning), 33))
-        if groups:
+                ui.Display().warning("REVIEW_REQUIRED", warning)
+        if groups and not warnings:
             args.presentation.remark("analysis_complete")
-        if result["staged_unrelated"]:
-            args.presentation.remark("unrelated")
-        elif warnings:
-            args.presentation.remark("warning")
         data = {"status": "analysis", "analysis": result, "warnings": warnings,
                 "starting_paths": seeds, "staged_paths": plan.staged_paths,
                 "units": [{"id": u.id, "path": u.path, "kind": u.kind} for u in plan.units]}
@@ -238,8 +240,10 @@ def smart_add(repo, args, config, interactive):
                 raise SmartError("Automatic staging requires a recommendation without warnings or dependencies.")
         else:
             while True:
-                hint = " [recommended]" if group else ""
-                answer = ui.ask(f"Number selects  [D] Diff  [H] Hunks  [R] Reanalyze  [Q] Cancel{hint}: ").lower()
+                ui.Display().actions((("D", "Inspect diff"), ("H", "Select hunks"),
+                                      ("R", "Reanalyze changes"), ("Q", "Cancel")))
+                print("Enter a group number to stage it after confirmation.")
+                answer = ui.ask("Selection [Q]: ", "q").lower()
                 if answer in ("r", "q"):
                     break
                 if answer == "d":
@@ -261,13 +265,13 @@ def smart_add(repo, args, config, interactive):
                 if not chosen:
                     continue
                 if group and group["depends_on"]:
-                    print("Warning: the selected group has prerequisites.")
+                    ui.Display().warning("REVIEW_REQUIRED", "The selected group has prerequisites.")
                 if chosen & ambiguous:
-                    print("Warning: the selection includes ambiguous whole units.")
-                print("Selected units:")
+                    ui.Display().warning("REVIEW_REQUIRED", "The selection includes ambiguous whole units.")
+                ui.Display().heading("Selected units", blank=True)
                 for unit in plan.units:
                     if unit.id in chosen:
-                        print(f"  {unit.path!r} ({unit.kind})")
+                        ui.Display().text(f"{ui.filename(unit.path)} ({unit.kind})", prefix="  ", role="file")
                 if ui.ask("Stage these units? [y/N]: ", "n").lower() == "y":
                     break
             if answer == "q":
@@ -275,15 +279,15 @@ def smart_add(repo, args, config, interactive):
                 return 130
             if answer == "r":
                 continue
-        with args.activity.run("Validating and staging patch", phase="stage"):
+        with args.activity.run("Validating and staging patch"):
             staging.stage(repo, plan, chosen, limit)
         data.update(status="staged", staged_units=sorted(chosen))
         totals = Counter(unit.path for unit in plan.units)
         selected = Counter(unit.path for unit in plan.units if unit.id in chosen)
         full = sum(count == totals[path] for path, count in selected.items())
         partial = sum(count for path, count in selected.items() if count != totals[path])
-        report(args, data, ui.color(f"Staged {len(chosen)} unit(s).", 32)
-               + f" {full} full file(s), {partial} partial hunk(s).")
+        report(args, data, ui.color("Staged " + ui.count_label(len(chosen), "unit") + ".", 32)
+               + f" {ui.count_label(full, 'full file')}, {ui.count_label(partial, 'partial hunk')}.")
         args.presentation.remark("partial_stage" if partial else "stage_success")
         return 0
 
@@ -298,7 +302,7 @@ def show_commit_output(result, *, silent=False):
 def smart_commit(repo, args, config, interactive):
     guidance = ""
     while True:
-        with args.activity.run("Inspecting staged changes", phase="repository"):
+        with args.activity.run("Inspecting staged changes"):
             plan = commit.CommitPlan.capture(repo, args.amend)
         if not plan.diff and not args.amend:
             report(args, {"status": "empty"}, "Nothing is staged. Use git sa or git add.")
@@ -314,14 +318,14 @@ def smart_commit(repo, args, config, interactive):
                 "warnings": warnings}
         if not args.json:
             if not (args.presentation.silent and args.yes and not args.dry_run):
-                print(f"\nProposed commit message\n\n{proposed}")
+                out = ui.Display()
+                out.heading("Proposed commit message", blank=True)
+                for index, line in enumerate(proposed.splitlines()):
+                    out.text(line, role="subject" if not index else "")
             for warning in warnings:
-                print(ui.color("Warning: " + ui.clean(warning), 33))
-        args.presentation.remark("analysis_complete")
-        if response["concerns"]:
-            args.presentation.remark("unrelated")
-        elif warnings:
-            args.presentation.remark("warning")
+                ui.Display().warning("REVIEW_REQUIRED", warning)
+        if not warnings:
+            args.presentation.remark("analysis_complete")
         if args.dry_run or not (interactive or args.yes):
             if args.json:
                 print(json.dumps(data))
@@ -330,9 +334,10 @@ def smart_commit(repo, args, config, interactive):
             raise SmartError("Automatic commit is disabled when warnings are present.")
         if interactive:
             while True:
-                commit_option = "[C] Continue despite warnings" if warnings else "[Y] Commit"
-                answer = ui.ask(f"{commit_option}  [E] Edit  [R] Regenerate  [D] Diff  [Q] Cancel: ",
-                                "q" if warnings else "y").lower()
+                commit_option = ("C", "Continue despite warnings") if warnings else ("Y", "Commit")
+                ui.Display().actions((commit_option, ("E", "Edit commit message"), ("R", "Regenerate message"),
+                                      ("D", "Inspect diff"), ("Q", "Cancel")))
+                answer = ui.ask("Selection [Q]: ", "q").lower()
                 if answer == "q":
                     args.presentation.remark("cancelled")
                     return 130
@@ -375,12 +380,15 @@ def main(action):
         user_config = read_config()
         appearance = ui_settings(args, user_config)
         args.presentation = Personality(appearance["personality"], appearance["personality_source"],
-                                        terminal=terminal, frequency=appearance["personality_frequency"])
+                                        terminal=terminal, frequency=appearance["personality_frequency"],
+                                        write=ui.remark)
         args.activity = Activity(appearance, enabled=terminal)
         config = settings(action, args, user_config)
-        with args.activity.run("Inspecting repository", phase="repository"):
+        with args.activity.run("Inspecting repository"):
             repo = Repo()
         if action == "batch":
+            args.warning_policy = warning_settings(user_config)
+            args.file_list_limit = appearance["file_list_limit"]
             return batch_cli.run(repo, args, config, interactive, analyze=analyze,
                                  local_paths=local_paths,
                                  show_commit_output=partial(show_commit_output, silent=args.presentation.silent),
@@ -409,7 +417,7 @@ def main(action):
             print(json.dumps(data))
         print(f"Error: {error}", file=sys.stderr, flush=True)
         event = {"backend_errors": "backend_failure", "patch_validation": "patch_failure",
-                 "sensitive_content": "sensitive"}.get(getattr(exc, "category", ""))
+                 }.get(getattr(exc, "category", ""))
         if event:
             args.presentation.remark(event)
         return 2

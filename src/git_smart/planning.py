@@ -74,8 +74,8 @@ def requested_plan(args, config, context, paths, staged_paths, analyze, catalog,
                               labels.get(exc.category, "The backend did not complete the correction request."))
             raise PlanFailure([*validation.issues, issue], count) from exc
 
-        with args.activity.run("Validating plan", phase="validate"):
-            validation = prepare(response, catalog, has_staged)
+        with args.activity.run("Validating plan"):
+            validation = prepare(response, catalog, has_staged, args.warning_policy)
         items = response["groups"]
         if protected:
             actual = {item["id"]: item for item in items}

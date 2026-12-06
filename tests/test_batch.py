@@ -52,8 +52,8 @@ class BatchTest(test_git_smart.GitFixture):
         self.seed({"auth.py": original})
         self.write("auth.py", original.replace("False", "True").replace("verbose", "brief"))
         self.mode.write_text("demo")
-        output = self.terminal("batch", [("[Q] Cancel", "s 2 1")])
-        self.assertIn("Commits created: 2", output)
+        output = self.terminal("batch", [("Selection [Q]", "s 2 1"), ("Selection [Q]", "a")])
+        self.assertRegex(output, r"Commits created\s+2")
         self.assertEqual(self.git("log", "-2", "--reverse", "--format=%s").splitlines(),
                          [b"chore(logging): simplify diagnostics",
                           b"fix(auth): preserve sessions during refresh"])
@@ -216,7 +216,7 @@ fi''')
         start = self.remote_head(remote)
         self.edits()
         for answer in ("l", "p"):
-            output = self.terminal("batch", [("[Q] Cancel", "a"), ("[L] Leave local", answer)],
+            output = self.terminal("batch", [("Selection [Q]", "a"), ("[L] Leave local", answer)],
                                    args=("--push",))
             if answer == "l":
                 self.assertIn("left_local", output)

@@ -4,9 +4,9 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from . import commit, staging
+from . import commit, staging, warning_policy
 from .git import SmartError, decode
-from .safety import contains_secret, sensitive_path
+from .safety import contains_secret, safe_path, sensitive_filename
 
 
 @dataclass
@@ -22,6 +22,10 @@ class Group:
     @property
     def review(self):
         return any(w["severity"] == "REVIEW_REQUIRED" for w in self.warnings)
+
+    @property
+    def blocked(self):
+        return any(w["severity"] == "BLOCKING" for w in self.warnings)
 
 
 def warning(code, severity, category, explanation, *, group="", units=(), resolution=""):
@@ -79,7 +83,7 @@ class UnitCatalog:
         return PlanIssue("unknown-unit", "References an unknown staging unit. Use only supplied unit IDs.", (group,))
 
 
-def prepare(response, catalog, has_staged):
+def prepare(response, catalog, has_staged, policy=None):
     items = response["groups"]
     issues, normalized = [], []
     positions = defaultdict(list)
@@ -141,9 +145,27 @@ def prepare(response, catalog, has_staged):
                     or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", entry["code"])):
                 issues.append(PlanIssue("invalid-warning-reference",
                                         "Warning codes and referenced units must belong to this group.", (number,)))
-            entry = warning(**entry, group=key)
-            if entry["category"] == "sensitive_content":
-                entry["severity"] = "REVIEW_REQUIRED"
+            explanation = " ".join(entry["explanation"].split())
+            if not explanation or len(explanation) > 320 or not any(char.isalnum() for char in explanation):
+                issues.append(PlanIssue("invalid-warning-explanation",
+                                        "Provide a specific warning explanation up to 320 characters.", (number,)))
+                continue
+            category = entry["category"]
+            if contains_secret(explanation) or contains_secret(entry["resolution"]):
+                category = "sensitive_content"
+            if category in ("behavioral_risk", "operational_concern"):
+                restatements = (item["description"], item["message"]["subject"])
+                if explanation.casefold().rstrip(".") in {
+                    " ".join(text.split()).casefold().rstrip(".") for text in restatements
+                }:
+                    continue
+            entry = warning(**{**entry, "category": category, "explanation": safe_path(explanation),
+                               "resolution": safe_path(entry["resolution"]),
+                               "severity": warning_policy.severity(category, policy or {})}, group=key)
+            if category == "sensitive_content":
+                # The model may repeat a value the heuristic does not recognize.
+                entry["explanation"] = "Analysis flagged a possible credential in this group."
+                entry["resolution"] = "Inspect the affected changes locally before approving this group."
             if entry not in warnings:
                 warnings.append(entry)
         for dependency in dict.fromkeys(item["depends_on"]):
@@ -185,12 +207,38 @@ def prepare(response, catalog, has_staged):
 
 
 def filter_units(units, patterns):
-    withheld = {
-        unit.path for unit in units
-        if sensitive_path(unit.path, patterns)
-        or contains_secret(decode(unit.preview))
-    }
+    withheld = {}
+    for unit in units:
+        if contains_secret(unit.path) or contains_secret(decode(unit.preview)):
+            withheld[unit.path] = "pattern"
+        elif sensitive_filename(unit.path, patterns):
+            withheld.setdefault(unit.path, "filename")
     return tuple(unit for unit in units if unit.path not in withheld), withheld
+
+
+def schedule(groups, approved, has_staged, maximum, skipped=()):
+    """Calculate eligibility in the proposed order, before any Git operation."""
+    decisions = {}
+    eligible = set()
+    for group in groups:
+        if group.id in skipped:
+            status = "skipped"
+        elif group.blocked:
+            status = "blocked"
+        elif group.review and group.id not in approved:
+            status = "review"
+        elif set(group.depends_on) - eligible:
+            status = "dependency"
+        elif has_staged and not group.includes_staged:
+            status = "index"
+        elif maximum is not None and len(eligible) >= maximum:
+            status = "limit"
+        else:
+            status = "eligible"
+            eligible.add(group.id)
+            has_staged = False
+        decisions[group.id] = status
+    return decisions
 
 
 def signature(unit):

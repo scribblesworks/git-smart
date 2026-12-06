@@ -11,23 +11,6 @@ CLEAR = "\r\x1b[2K"
 SAVE_TITLE = "\x1b[22;2t"
 RESTORE_TITLE = "\x1b[23;2t"
 
-THEME = {
-    "repository": "Gathering intelligence",
-    "add": "Investigating suspected KAOS",
-    "batch": "CONTROL is preparing the mission",
-    "commit": "Preparing the official report",
-    "stage": "Securing the relevant evidence",
-    "validate": "Verifying the mission briefing",
-    "repair": "CONTROL is revising the operation",
-    "execute": "Operation in progress",
-    "remote": "Establishing contact with headquarters",
-    "push": "Transmitting intelligence to headquarters",
-}
-
-
-SHORT_LABELS = {"add": "Smart add", "batch": "Batch plan", "commit": "Commit message"}
-
-
 def elapsed_label(seconds):
     minutes, seconds = divmod(max(0, int(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
@@ -55,7 +38,6 @@ class Activity:
         self.inline = usable and values.get("spinner", True)
         self.title = usable and values.get("terminal_title", True) and title_stack_supported(env)
         self.elapsed = values.get("show_elapsed_time", True)
-        self.themed = values.get("personality") == "agent86"
         self.clock, self.delay, self.interval = clock, delay, interval
         self.active = False
         encoding = (self.stream.encoding or "").lower().replace("-", "")
@@ -68,20 +50,13 @@ class Activity:
         except (AttributeError, OSError, ValueError):
             return 79
 
-    def line(self, frame, label, theme, phase, detail, elapsed):
+    def line(self, frame, label, detail, elapsed):
         width = self.width()
         elapsed = elapsed if len(elapsed) + 2 < width else ""
         room = width - len(elapsed)
         current = f"{frame} {label}"
-        themed = f"{frame} {theme} | {label}" if theme != label else current
         details = detail.split(" / ") if detail else []
         essential = " | " + " / ".join(part for part in details if not part.startswith("timeout:")) if details else ""
-        if len(themed + essential) <= room:
-            current = themed
-        elif theme != label and phase in SHORT_LABELS:
-            abbreviated = f"{frame} {theme} | {SHORT_LABELS[phase]}"
-            if len(abbreviated + essential) <= room:
-                current = abbreviated
         if detail and len(current + " | " + detail) <= room:
             essential = " | " + detail
         return CLEAR + (current + essential)[:room] + elapsed
@@ -95,7 +70,7 @@ class Activity:
             return False
 
     @contextmanager
-    def run(self, label, *, phase="", detail=""):
+    def run(self, label, *, detail=""):
         if self.active or not (self.inline or self.title):
             yield lambda text: None
             return
@@ -113,17 +88,15 @@ class Activity:
                 return
             if self.title:
                 rendered[1] = self.write(SAVE_TITLE)
-            title_label = THEME.get(phase, label) if self.themed else label
             index = 0
             while not stopped.is_set():
                 frame = self.frames[index % len(self.frames)]
                 elapsed = f" | {elapsed_label(self.clock() - start)}" if self.elapsed else ""
-                title_detail = f" | {label}" if title_label != label else ""
                 updates = ""
                 if rendered[1]:
-                    updates += f"\x1b]2;{frame} git-smart | {title_label}{title_detail}{elapsed}\x1b\\"
+                    updates += f"\x1b]2;{frame} git-smart | {label}{elapsed}\x1b\\"
                 if self.inline:
-                    updates += self.line(frame, label, title_label, phase, state[0], elapsed)
+                    updates += self.line(frame, label, state[0], elapsed)
                     rendered[0] = True
                 if not self.write(updates):
                     break

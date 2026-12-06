@@ -69,8 +69,27 @@ elif prompt.startswith("Plan coherent commits"):
                                      explanation="Needs review", resolution="Inspect the patch")]
         groups[1]["depends_on"] = [groups[0]["id"]]
         groups[2]["warnings"] = [dict(code="advisory", severity="ADVISORY",
-                                     category="generated_files", units=[], explanation="Context",
+                                     category="operational_concern", units=[], explanation="Context",
                                      resolution="")]
+    if mode in ("behavioral", "missing-warning", "restatement", "model-sensitive", "misclassified-secret"):
+        category = "sensitive_content" if mode == "model-sensitive" else "behavioral_risk"
+        explanation = ("Possible credential: fixture-unknown-value" if mode == "model-sensitive"
+                       else "Expands the service’s access to host files.")
+        if mode == "misclassified-secret":
+            explanation = "Includes token = fixturecredential5566"
+        if mode == "missing-warning":
+            explanation = "  "
+        if mode == "restatement":
+            explanation = groups[0]["description"] + "."
+        groups[0]["warnings"] = [dict(code="fixture-risk", severity="REVIEW_REQUIRED",
+                                     category=category, units=groups[0]["units"],
+                                     explanation=explanation, resolution="Review the affected paths.")]
+        if len(groups) > 1 and mode == "behavioral":
+            groups[1]["warnings"] = [dict(code="runtime-files", severity="ADVISORY", category="generated_files",
+                                         units=groups[1]["units"], explanation="May include generated runtime data.",
+                                         resolution="Confirm which data belongs in Git.")]
+        if len(groups) > 2 and mode == "behavioral":
+            groups[2]["depends_on"] = [groups[1]["id"]]
     if mode == "demo":
         groups[0]["message"].update(scope="auth", subject="preserve sessions during refresh")
         groups[1]["message"].update(type="chore", scope="logging", subject="simplify diagnostics")
@@ -424,18 +443,18 @@ class GitSmartTest(GitFixture):
         source = "refresh = False\n" + "keep\n" * 8 + "logging = 'quiet'\n"
         self.seed({"auth.py": source})
         self.write("auth.py", source.replace("False", "True").replace("quiet", "verbose"))
-        self.terminal("add", [("[Q] Cancel", "q")], code=130)
+        self.terminal("add", [("Selection [Q]", "q")], code=130)
         self.assertFalse(self.git("diff", "--cached"))
-        shown_add = self.terminal("add", [("[Q] Cancel", "1"), ("[y/N]", "y")])
+        shown_add = self.terminal("add", [("Selection [Q]", "1"), ("[y/N]", "y")])
         self.assertIn("1 of 2 hunks", shown_add)
         editor = self.temp / "editor"
         editor.write_text("#!/bin/sh\nprintf 'fix(auth): preserve the active session\\n' > \"$1\"\n")
         editor.chmod(0o755)
         self.git("config", "core.editor", str(editor))
-        self.terminal("commit", [("[Q] Cancel", "q")], code=130)
+        self.terminal("commit", [("Selection [Q]", "q")], code=130)
         shown_commit = self.terminal("commit", [
-            ("[Q] Cancel", "r"), ("guidance", "retain session during refresh"),
-            ("[Q] Cancel", "e"), ("[Q] Cancel", "y"),
+            ("Selection [Q]", "r"), ("guidance", "retain session during refresh"),
+            ("Selection [Q]", "e"), ("Selection [Q]", "y"),
         ])
         self.assertIn("retain session during refresh", shown_commit)
         self.assertEqual(self.git("log", "-1", "--format=%s"), b"fix(auth): preserve the active session\n")

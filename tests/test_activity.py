@@ -40,12 +40,12 @@ class ActivityTest(unittest.TestCase):
                             env={"TERM": "xterm", "XTERM_VERSION": "XTerm(400)"},
                             clock=lambda: next(times, 103), delay=0)
         with self.assertRaises(ValueError):
-            with activity.run("Analyzing", phase="repository"):
+            with activity.run("Analyzing"):
                 self.assertTrue(stream.shown.wait(1))
                 with activity.run("Nested"):
                     raise ValueError("test")
         output = stream.getvalue()
-        self.assertIn("Gathering intelligence | Analyzing | 01:42", output)
+        self.assertIn("git-smart | Analyzing | 01:42", output)
         self.assertNotIn("Nested", output)
         self.assertEqual(output.count(SAVE_TITLE), 1)
         self.assertTrue(output.endswith(CLEAR + RESTORE_TITLE))
@@ -81,11 +81,11 @@ class ActivityTerminalTest(test_git_smart.GitFixture):
 
     def test_slow_backend_animates_cleans_before_prompt_and_makes_one_request(self):
         self.prepare()
-        output = self.terminal("add", [("Number selects", "q")], code=130)
+        output = self.terminal("add", [("Selection [Q]", "q")], code=130)
         self.assertGreaterEqual(len({frame for frame in BRAILLE if frame in output}), 2)
-        self.assertIn("Investigating suspected KAOS", output)
+        self.assertNotIn("Investigating suspected KAOS", output)
         self.assertIn("Backend: codex", output)
-        self.assertLess(output.rfind(RESTORE_TITLE), output.index("Number selects"))
+        self.assertLess(output.rfind(RESTORE_TITLE), output.index("Selection [Q]"))
         self.assertEqual(output.count(RESTORE_TITLE), output.count(SAVE_TITLE))
         self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
         if self.show_demo:
@@ -180,5 +180,5 @@ class ActivityTerminalTest(test_git_smart.GitFixture):
         output = self.terminal("batch", [], args=("--auto",))
         self.assertIn("Committing (1/2)", output)
         self.assertIn("Committing (2/2)", output)
-        self.assertIn("Commits created: 2", output)
+        self.assertRegex(output, r"Commits created\s+2")
         self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")

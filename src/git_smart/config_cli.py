@@ -17,6 +17,7 @@ MENU = {
     "backend": ("general.", "backends.", "smart.backend", "smart.model", "smart_add.", "smart_commit."),
     "automatic execution": ("smart.mode", "smart.max_commits", "smart.plan_repair_attempts"),
     "publication": ("smart.push.",),
+    "warning policy": ("smart.warnings.",),
 }
 
 
@@ -140,8 +141,7 @@ def menu(path):
     section = "appearance"
     while True:
         config = config_file.validate(config_file.load(path)[0])
-        mode = effective(config, "ui.personality")[0]
-        print("\nCONTROL Configuration" if mode == "agent86" else "\nGit Smart Configuration")
+        ui.Display().heading("Configuration", blank=True)
         print(section.title())
         keys = [key for key in SETTINGS if any(key.startswith(prefix) for prefix in MENU[section])]
         for number, key in enumerate(keys, 1):
@@ -149,11 +149,12 @@ def menu(path):
             item = inspection(config, key)
             print(f"[{number}] {setting.label} = {formatted(item['persistent_value'])}"
                   + (f" ({item['source']} overrides)" if item["source"] != item["persistent_source"] else ""))
-        choice = ui.ask("[U] Appearance  [B] Backend  [A] Automatic execution  [P] Publication\n"
-                        "[E] Edit file  [Q] Exit: ", "q").lower()
+        ui.Display().actions((("U", "Appearance"), ("B", "Backend"), ("A", "Automatic execution"),
+                              ("P", "Publication"), ("W", "Warning policy"), ("E", "Edit file"), ("Q", "Exit")))
+        choice = ui.ask("Selection [Q]: ", "q").lower()
         if choice == "q":
             return
-        if choice in ("u", "b", "a", "p"):
+        if choice in MENU_KEYS:
             section = MENU_KEYS[choice]
             continue
         try:
@@ -173,11 +174,13 @@ def menu(path):
             print(f"Error: {exc}", file=sys.stderr)
 
 
-MENU_KEYS = dict(u="appearance", b="backend", a="automatic execution", p="publication")
+MENU_KEYS = dict(u="appearance", b="backend", a="automatic execution", p="publication", w="warning policy")
 
 
 def main(argv):
-    options = argparse.ArgumentParser(prog="git smart config", description="Manage trusted user settings locally.")
+    options = argparse.ArgumentParser(prog="git smart config", description="Manage trusted user settings locally.",
+                                      epilog="Warning policy: info and advisory permit execution. review_required "
+                                             "requires group approval. Sensitive-content safeguards are mandatory.")
     commands = options.add_subparsers(dest="operation")
     for name in ("list", "get", "set", "toggle", "reset", "path", "edit"):
         command = commands.add_parser(name)

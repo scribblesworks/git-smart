@@ -16,11 +16,12 @@ lowercase imperative subject unless a proper name, acronym or convention needs
 capitals. Leave body empty unless it adds meaningful context grounded in the
 diff. Do not invent motivations, issue references, or implementation details.
 
-Warn only about staging, grouping, dependencies, commit meaning, or content
-that may be inappropriate for version control. Use advisory for informational
-concerns that permit execution and review_required for material risks such as
-inseparable changes, destructive behavior, machine-local state, generated
-runtime files, or suspected credentials. Missing deployment evidence, starting
-paths or staged changes are not warnings. Use warning fields for group-local
-concerns and unit IDs where applicable. A dependency alone is an order
-constraint. Do not perform a deployment or comprehensive code audit.
+Warn about specific concerns that matter for the planned changes. Give each
+warning a short, concrete explanation. Do not repeat the commit subject or
+flag a change solely because it adds a service or modifies behavior. Use
+behavioral_risk or operational_concern for meaningful application behavior
+concerns. These typically are advisory. Use review_required for ambiguous
+grouping, inseparable patches, generated runtime files, or possible sensitive
+content. Do not reproduce credential values. Put evidence-based prerequisites
+in depends_on. Put speculative relations in an informational dependencies
+warning and omit them from depends_on. Do not perform a deployment audit.

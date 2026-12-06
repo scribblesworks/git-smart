@@ -5,7 +5,7 @@ import json
 import sys
 from collections import Counter
 
-from . import batch, commit, planning, publication, staging, ui
+from . import batch, batch_view, commit, planning, publication, staging, ui
 from .git import SmartError, decode
 from .safety import safe_path
 
@@ -26,102 +26,6 @@ def add_options(options):
                          help="authorize publishing commits that already exist")
     options.add_argument("--set-upstream", action="store_true",
                          help="authorize remote branch creation and configure tracking")
-
-
-def show_plan(groups, snapshot, visible, withheld, verbose):
-    print(f"\nFound {len(groups)} logical change group(s).")
-    totals = Counter(unit.path for unit in visible)
-    for number, group in enumerate(groups, 1):
-        print(f"[{number}] {ui.clean(group.message.splitlines()[0])}")
-        counts = Counter(unit.path for unit in visible if unit.id in group.units)
-        for path, count in counts.items():
-            partial = f" ({count} of {totals[path]} hunks)" if count < totals[path] else ""
-            print(f"    {path!r}{partial}")
-        if group.includes_staged:
-            print("    Includes existing staged changes")
-        if group.depends_on:
-            print("    Depends on " + ", ".join(group.depends_on))
-        for severity, category in dict.fromkeys((w["severity"], w["category"]) for w in group.warnings):
-            print(ui.color(f"    {severity}: {category.replace('_', ' ')}", 33))
-        if verbose:
-            show_warnings(group)
-    if snapshot.excluded:
-        print("Excluded: " + ", ".join(repr(path) for path in snapshot.excluded))
-    if withheld:
-        print(ui.color("Sensitive changes withheld: " + ", ".join(repr(path) for path in withheld), 33))
-    print(f"{sum(not group.review for group in groups)} group(s) without review-required warnings.")
-
-
-def show_warnings(group):
-    for entry in group.warnings:
-        print(ui.clean(f"    {entry['code']}: {entry['explanation']}"))
-        if entry["resolution"]:
-            print("    " + ui.clean(entry["resolution"]))
-
-
-def inspect(repo, group, snapshot):
-    print("\n" + ui.clean(group.description) + "\n" + ui.clean(group.message))
-    show_warnings(group)
-    diff = snapshot.staged if group.includes_staged else b""
-    diff += staging.selected_patch(unit for unit in snapshot.units if unit.id in group.units)
-    additions = [f"{unit.path!r}\n{decode(unit.preview)}" for unit in snapshot.units
-                 if unit.id in group.units and unit.kind == "new"]
-    ui.pager(repo, "\n".join([decode(diff), *additions]))
-
-
-def approve(repo, groups, snapshot):
-    approved_reviews = set()
-    while True:
-        answer = ui.ask(
-            "[A] Execute eligible  [I] Approve individually  [S numbers] Select/order\n"
-            "[D number] Diff  [E number] Edit  [R] Reanalyze  [Q] Cancel: ", "q"
-        ).lower().split()
-        if not answer or answer[0] in ("q", "r"):
-            return answer[0] if answer else "q", set()
-        action, *numbers = answer
-        if action == "a":
-            return groups, approved_reviews
-        if action == "i":
-            for group in groups:
-                inspect(repo, group, snapshot)
-                while True:
-                    choice = ui.ask("[Y] Approve  [E] Edit  [S] Skip  [Q] Cancel [S]: ", "s").lower()
-                    if choice == "e":
-                        group.message = commit.validate_message(ui.edit(repo, group.message))
-                        continue
-                    break
-                if choice == "q":
-                    return "q", set()
-                if choice == "y":
-                    approved_reviews.add(group.id)
-            return [group for group in groups if group.id in approved_reviews], approved_reviews
-        if not numbers or any(not number.isascii() or not number.isdecimal() or len(number) > 5
-                              for number in numbers):
-            continue
-        indices = [int(number) - 1 for number in numbers]
-        if len(set(indices)) != len(indices) or any(not 0 <= index < len(groups) for index in indices):
-            continue
-        selected = [groups[index] for index in indices]
-        if action in ("d", "e"):
-            for group in selected:
-                inspect(repo, group, snapshot)
-                if action == "e":
-                    group.message = commit.validate_message(ui.edit(repo, group.message))
-            continue
-        if action == "s":
-            prior = set()
-            for group in selected:
-                if set(group.depends_on) - prior or (group.includes_staged and prior):
-                    print("Select prerequisites first and put the existing index first.")
-                    break
-                prior.add(group.id)
-            else:
-                for group in selected:
-                    if group.review:
-                        inspect(repo, group, snapshot)
-                        if ui.ask("Approve this flagged group? [y/N]: ", "n").lower() == "y":
-                            approved_reviews.add(group.id)
-                return selected, approved_reviews
 
 
 def publication_preview(repo, args, remote, initial, preview):
@@ -163,7 +67,7 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
     if not execute or target is None:
         return 3 if info["status"] == "blocked" else 0
     try:
-        with args.activity.run("Validating remote", phase="remote"):
+        with args.activity.run("Validating remote"):
             if publication.advertised(repo, target) != base:
                 raise SmartError("Remote changed during batch execution. Review the outgoing commits again.")
             outgoing = publication.outgoing(repo, base, head)
@@ -188,8 +92,8 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
                     return 0
         publication.publish(
             repo, target, base, head, args.set_upstream,
-            validation_context=lambda: args.activity.run("Validating remote", phase="remote"),
-            push_context=lambda: args.activity.run(f"Pushing to {target.remote}", phase="push"),
+            validation_context=lambda: args.activity.run("Validating remote"),
+            push_context=lambda: args.activity.run(f"Pushing to {target.remote}"),
         )
         info.update(status="pushed")
         return 0
@@ -209,25 +113,26 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
     for group in groups:
         if group.id not in selected_ids:
             pending[group.id].update(status="skipped", reason="not selected")
-    for number, group in enumerate(selected, 1):
+    decisions = batch.schedule(selected, approvals, has_staged, maximum)
+    runnable = []
+    for group in selected:
+        status = decisions[group.id]
+        if status == "eligible":
+            runnable.append(group)
+        else:
+            pending[group.id].update(status="skipped", reason=batch_view.STATUS[status])
+    if runnable and not args.json and not args.presentation.silent:
+        ui.Display().heading("Executing " + ui.count_label(len(runnable), "eligible commit"), blank=True)
+    for number, group in enumerate(runnable, 1):
         item = pending[group.id]
-        reasons = []
-        if group.review and group.id not in approvals:
-            reasons.append("review required")
-        if set(group.depends_on) - done:
-            reasons.append("prerequisite skipped")
-        if has_staged and not group.includes_staged:
-            reasons.append("existing staged changes need review")
-        if maximum is not None and len(done) >= maximum:
-            reasons.append("commit limit reached")
-        if reasons:
-            item.update(status="skipped", reason="; ".join(reasons))
-            continue
         try:
             if not args.json and not args.presentation.silent:
-                print(f"[{number}/{len(selected)}] {ui.clean(group.message.splitlines()[0])}", flush=True)
+                out = ui.Display()
+                out.blank()
+                out.text(group.message.splitlines()[0], prefix=f"[{number}/{len(runnable)}] ",
+                         role="subject", prefix_role="key")
             phase = "repository_state"
-            with args.activity.run(f"Validating patch ({number}/{len(selected)})", phase="stage"):
+            with args.activity.run(f"Validating patch ({number}/{len(runnable)})"):
                 current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
                 if (current != snapshot or repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
                     raise SmartError("Repository changed since the last validated snapshot. Reanalyze.")
@@ -253,10 +158,10 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             # binds the provisional message to these actual staged changes.
             batch.reconcile(remaining, staging.StagePlan.capture(repo, limit, snapshot.excluded))
             if not args.json and not args.presentation.silent and group.units:
-                print(f"  Staged {len(group.units)} unit(s).")
+                ui.Display().text("Staged " + ui.count_label(len(group.units), "unit") + ".", prefix="    ")
             proposed = regenerate(staged) if prepared.transformed else group.message
             new_head, message = ui.active_commit(
-                args.activity, f"Committing ({number}/{len(selected)})", repo, staged, proposed,
+                args.activity, f"Committing ({number}/{len(runnable)})", repo, staged, proposed,
                 output=None if args.json else show_commit_output,
             )
             item.update(commit=new_head, message=message)
@@ -264,9 +169,8 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             head = new_head.encode()
             item.update(status="committed")
             done.add(group.id)
-            has_staged = False
             if not args.json:
-                print(ui.color(f"  Committed: {new_head}", 32))
+                ui.Display().text(new_head, prefix="    Committed: ", prefix_role="success")
             commit.validate_message(message)
             snapshot = staging.StagePlan.capture(repo, limit, snapshot.excluded)
             if (snapshot.head != head or snapshot.staged
@@ -325,7 +229,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         args.presentation.remark("automatic_start")
     while True:
         branch = repo.git("symbolic-ref", "-q", "HEAD", check=False)
-        with args.activity.run("Inspecting working tree", phase="repository"):
+        with args.activity.run("Inspecting working tree"):
             snapshot = staging.StagePlan.capture(repo, context_limit, excluded)
             excluded_paths, staged_exclusions = excluded_changes(repo, snapshot)
         warnings = []
@@ -335,9 +239,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 "Excluded paths are already staged. Review the index before running the batch.",
                 units=[safe_path(path) for path in staged_exclusions],
             ))
-        visible, withheld = ((snapshot.units, set()) if args.allow_sensitive
+        visible, findings = ((snapshot.units, {}) if args.allow_sensitive
                              else batch.filter_units(snapshot.units, config[3]))
-        withheld = sorted(safe_path(path) for path in withheld)
+        withheld = sorted(safe_path(path) for path in findings)
         if withheld:
             warnings.append(batch.warning(
                 "withheld-content", "BLOCKING", "sensitive_content",
@@ -397,30 +301,28 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                           for key in sorted(ungrouped)],
             "withheld": withheld, "warnings": warnings,
         }
+        decisions = batch.schedule(groups, set(), bool(snapshot.staged), maximum)
+        view = batch_view.PlanView(
+            groups, snapshot, visible, withheld=dict(sorted(findings.items())),
+            excluded=excluded_paths or excluded, ungrouped={grouped_units[key].path for key in ungrouped},
+            warnings=warnings, limit=args.file_list_limit, unit_refs=catalog.ids,
+        )
+        data["eligibility"] = decisions
+        data["withheld_reasons"] = {safe_path(path): reason for path, reason in findings.items()}
         if not args.json:
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
-                show_plan(groups, snapshot, visible, withheld, args.verbose or args.debug)
+                view.plan(decisions, verbose=args.verbose or args.debug)
             else:
                 for group in groups:
                     if group.warnings:
-                        print(f"Group {group.id}")
-                        show_warnings(group)
-            for item in warnings:
-                print(ui.color(item["explanation"], 33))
-                if item["code"] == "excluded-index":
-                    for path in item["units"]:
-                        print(f"  {path!r}")
-        if groups:
+                        view.detail(group, warnings_only=True)
+                if warnings:
+                    view.summary(decisions)
+        if groups and not warnings and not any(group.warnings for group in groups):
             args.presentation.remark("analysis_complete")
-        if withheld and not staged_exclusions:
-            args.presentation.remark("sensitive")
-        elif not staged_exclusions and any(group.review for group in groups):
-            args.presentation.remark("warning")
-        elif excluded_paths and not staged_exclusions:
-            args.presentation.remark("excluded")
         selected, approvals = groups, set()
         if execute and interactive and groups:
-            selected, approvals = approve(repo, groups, snapshot)
+            selected, approvals = batch_view.approve(repo, groups, view, maximum)
             if selected == "r":
                 continue
             if selected == "q":
@@ -436,7 +338,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
     can_execute = execute and not staged_exclusions and (bool(groups) or push)
     target, base = None, b""
     if push:
-        with args.activity.run("Validating publication target", phase="remote"):
+        with args.activity.run("Validating publication target"):
             info, target, base = publication_preview(repo, args, remote, snapshot.head, not can_execute)
         if info["status"] == "preview":
             blockers = []
@@ -475,17 +377,35 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                                      context_limit, branch, data, show_commit_output, regenerate)
     if not args.json:
         results = Counter(item["status"] for item in data["results"])
-        print(f"Commits created: {results['committed']}. Groups skipped: {results['skipped']}. "
-              f"Groups failed: {results['failed']}. Groups pending: {results['pending']}.")
-        for item in data["results"]:
-            if item["status"] != "committed":
-                print(ui.clean(f"  {item['id']}: {item['status']} {item.get('reason', '')}"))
+        out = view.out
+        heading = "Execution complete" if not code else "Execution stopped"
+        out.heading(heading, blank=True)
+        out.blank()
+        metrics = [("Commits created", results["committed"]), ("Groups skipped", results["skipped"]),
+                   ("Groups failed", results["failed"])]
+        if results["pending"]:
+            metrics.append(("Groups pending", results["pending"]))
+        if withheld:
+            metrics.append(("Withheld paths", len(withheld)))
+        out.metrics(metrics)
+        for state, label in (("skipped", "Skipped"), ("failed", "Failed"), ("pending", "Pending")):
+            items = [item for item in data["results"] if item["status"] == state]
+            if items:
+                out.heading(label, blank=True)
+            for item in items:
+                group = view.by_id[item["id"]]
+                out.text(group.description, prefix=f"  [{view.numbers[group.id]}] ", role="subject")
+                if item.get("reason"):
+                    out.text(item["reason"].capitalize() + ".", prefix="      ")
+                view.group_warnings(group, indent="      ")
                 if item.get("commit"):
-                    print(f"    Git reported commit {item['commit']}. Review it locally.")
+                    out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix="      ")
         for key, label in (("excluded_changes", "Excluded changes"), ("ungrouped", "Ungrouped changes")):
             paths = {item["path"] if isinstance(item, dict) else item for item in data[key]}
             if paths:
-                print(f"{label}: " + ", ".join(repr(path) for path in sorted(paths)))
+                out.heading(label, blank=True)
+                for path in sorted(paths):
+                    out.text(ui.filename(path), prefix="  ", role="file")
         if data.get("error"):
             print("Error: " + data["error"], file=sys.stderr, flush=True)
     if push:

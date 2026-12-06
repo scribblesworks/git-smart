@@ -14,3 +14,5 @@ Explain the reasoning for each group and report uncertainty in warnings.
 
 Limit warnings to staging, grouping, ordering and repository safety. Missing
 deployment evidence, starting paths or staged changes are not warnings.
+Do not flag an application behavior change solely because it changes behavior.
+Only raise warnings meaningful to staging, committing, or repository safety.

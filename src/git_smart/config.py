@@ -69,3 +69,8 @@ def batch_settings(config):
         "smart.mode", "smart.max_commits", "smart.push.enabled",
         "smart.push.allow_existing_unpublished_commits", "smart.push.remote", "smart.plan_repair_attempts",
     ))
+
+
+def warning_settings(config):
+    return {key.removeprefix("smart.warnings."): persistent(config, key)[0]
+            for key in SETTINGS if key.startswith("smart.warnings.")}

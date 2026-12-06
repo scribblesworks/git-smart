@@ -28,12 +28,16 @@ def contains_secret(value):
     return False
 
 
-def sensitive_path(path, exclusions):
-    return contains_secret(path) or any(
+def sensitive_filename(path, exclusions):
+    return any(
         fnmatch.fnmatchcase(value, pattern)
         for value in (path, path.rsplit("/", 1)[-1])
         for pattern in (*SENSITIVE_PATHS, *exclusions)
     )
+
+
+def sensitive_path(path, exclusions):
+    return contains_secret(path) or sensitive_filename(path, exclusions)
 
 
 def safe_path(path):

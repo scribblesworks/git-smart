@@ -23,6 +23,7 @@ class Unit:
     patch: bytes = b""
     header: bytes = b""
     position: int = 0
+    raw_digest: bytes = b""
 
 
 def identify(path, kind, patch):
@@ -71,7 +72,31 @@ def untracked_unit(repo, path, limit):
         raise SmartError("An untracked directory or special file requires manual review.")
     preview = b"[binary content omitted]" if b"\0" in content else content
     fingerprint = str(mode).encode() + b"\0" + content
-    return Unit(identify(path, "new", fingerprint), path, "new", preview)
+    return Unit(identify(path, "new", fingerprint), path, "new", preview,
+                raw_digest=hashlib.sha256(content).digest())
+
+
+def scope_options(excluded):
+    scope = ["--", *(
+        ":(exclude,glob,top)**" if path == "." else f":(exclude,literal,top){path}"
+        for path in excluded
+    )]
+    return scope, {"literal": not excluded}
+
+
+def tracked_paths(repo, scope, options):
+    return repo.paths("diff-files", "--name-only", "-z", "--ignore-submodules=none",
+                      *scope, **options)
+
+
+def untracked_paths(repo, scope, options):
+    return repo.paths("ls-files", "--others", "--exclude-standard", "-z", *scope, **options)
+
+
+def staged_paths(repo, scope, options):
+    return tuple(os.fsdecode(path) for path in repo.diff(
+        "--cached", "--name-only", "-z", *scope, **options
+    ).split(b"\0") if path)
 
 
 @dataclass(frozen=True)
@@ -88,20 +113,11 @@ class StagePlan:
         repo.check_state()
         index = repo.index_bytes()
         head = repo.revision("HEAD")
-        # Construct Git pathspecs ourselves. User paths stay literal.
-        scope = ["--", *(
-            ":(exclude,glob,top)**" if path == "." else f":(exclude,literal,top){path}"
-            for path in excluded
-        )]
-        options = {"literal": not excluded}
+        scope, options = scope_options(excluded)
         staged = repo.diff("--cached", "--patch", "--submodule=short", *scope, **options)
-        staged_paths = tuple(os.fsdecode(path) for path in repo.diff(
-            "--cached", "--name-only", "-z", *scope, **options
-        ).split(b"\0") if path)
-        tracked = repo.paths("diff-files", "--name-only", "-z", "--ignore-submodules=none",
-                             *scope, **options)
-        untracked = repo.paths("ls-files", "--others", "--exclude-standard", "-z",
-                               *scope, **options)
+        paths = staged_paths(repo, scope, options)
+        tracked = tracked_paths(repo, scope, options)
+        untracked = untracked_paths(repo, scope, options)
         units = []
         try:
             for path in sorted(set(tracked)):
@@ -112,7 +128,7 @@ class StagePlan:
             raise SmartError("Working-tree path changed or could not be read. Reanalyze.") from exc
         if index != repo.index_bytes() or head != repo.revision("HEAD"):
             raise SmartError("Repository changed during analysis. Reanalyze.")
-        return cls(head, index, staged, staged_paths, tuple(units), excluded)
+        return cls(head, index, staged, paths, tuple(units), excluded)
 
     def context(self, seeds):
         return {
@@ -164,7 +180,27 @@ def selected_patch(units):
     return b"".join(patches)
 
 
-def stage(repo, plan, ids, limit):
+@dataclass(frozen=True)
+class StageResult:
+    entries: bytes
+    diff: bytes
+    transformed: bool
+
+
+def transformed_files(repo, entries, units, limit):
+    new_by_path = {os.fsencode(unit.path): unit for unit in units if unit.kind == "new"}
+    for entry in entries.rstrip(b"\0").split(b"\0"):
+        metadata, _, path = entry.partition(b"\t")
+        if path not in new_by_path:
+            continue
+        object_id = metadata.split()[1].decode()
+        size = int(repo.git("cat-file", "-s", object_id))
+        if size > limit or hashlib.sha256(repo.git("cat-file", "blob", object_id)).digest() != new_by_path[path].raw_digest:
+            return True
+    return False
+
+
+def stage(repo, plan, ids, limit, *, capture_result=False):
     units = [unit for unit in plan.units if unit.id in ids]
     if not units or {unit.id for unit in units} != set(ids):
         raise SmartError("Select valid staging units first.")
@@ -192,6 +228,10 @@ def stage(repo, plan, ids, limit):
         actual = {os.fsdecode(entry.split(b"\t", 1)[1]) for entry in changed if entry}
         if actual != {unit.path for unit in units}:
             raise SmartError("Validated index contains unexpected changes.")
+        prepared = None
+        if capture_result:
+            diff = repo.diff("--cached", "--patch", "--submodule=short", "--", index=index)
+            prepared = StageResult(result, diff, transformed_files(repo, result, units, limit))
         lock = repo.index.with_name(repo.index.name + ".lock")
         try:
             fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
@@ -207,6 +247,7 @@ def stage(repo, plan, ids, limit):
             if StagePlan.capture(repo, limit, plan.excluded) != plan:
                 raise SmartError("Repository changed during staging. Reanalyze.")
             os.replace(lock, repo.index)
+            return prepared
         except BaseException:
             lock.unlink(missing_ok=True)
             raise

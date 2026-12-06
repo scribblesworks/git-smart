@@ -28,22 +28,30 @@ def contains_secret(value):
     return False
 
 
+def sensitive_path(path, exclusions):
+    return contains_secret(path) or any(
+        fnmatch.fnmatchcase(value, pattern)
+        for value in (path, path.rsplit("/", 1)[-1])
+        for pattern in (*SENSITIVE_PATHS, *exclusions)
+    )
+
+
+def safe_path(path):
+    return SECRET.sub("[REDACTED]", path)
+
+
 def check_context(payload, paths, staged_paths, limit, exclusions, allow_sensitive):
     if limit < 1 or len(payload.encode("utf-8")) > limit:
-        raise SmartError("Complete analysis exceeds the context limit. Narrow the work with native Git or increase the limit.")
+        raise SmartError(
+            "Complete analysis exceeds the context limit. Narrow the work with native Git or increase the limit.",
+            code="context-limit", category="context_limitations",
+        )
     if allow_sensitive:
         return
 
     data = json.loads(payload)
     context = data["untrusted_repository_data"]
-    patterns = (*SENSITIVE_PATHS, *exclusions)
-    flagged = {
-        path for path in paths
-        if contains_secret(path) or any(
-            fnmatch.fnmatchcase(value, pattern)
-            for value in (path, path.rsplit("/", 1)[-1]) for pattern in patterns
-        )
-    }
+    flagged = {path for path in paths if sensitive_path(path, exclusions)}
     flagged.update(unit["path"] for unit in context.get("units", ()) if contains_secret(unit))
 
     # Git emits these file sections and the NUL-delimited name list in the
@@ -66,9 +74,9 @@ def check_context(payload, paths, staged_paths, limit, exclusions, allow_sensiti
             sources.append(label)
 
     if flagged or sources or contains_secret(data):
-        details = [f"  {ascii(SECRET.sub('[REDACTED]', path))}" for path in sorted(flagged)]
+        details = [f"  {ascii(safe_path(path))}" for path in sorted(flagged)]
         details.extend(f"  {source}" for source in sources)
         raise SmartError("\n".join([
             "Potentially sensitive input withheld. Review locally before using --allow-sensitive.",
             *details,
-        ]))
+        ]), code="sensitive-input", category="sensitive_content")

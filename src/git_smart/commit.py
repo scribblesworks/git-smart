@@ -2,6 +2,7 @@
 
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 
 from .git import SmartError, decode
@@ -84,3 +85,22 @@ def validate_message(value):
     if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]", value):
         raise SmartError("Commit message contains control characters.")
     return value + "\n"
+
+
+def execute(repo, plan, proposed, *, output=None):
+    """Run native Git with the approved snapshot and commit message."""
+    proposed = validate_message(proposed)
+    if CommitPlan.capture(repo, plan.amend) != plan:
+        raise SmartError("Repository changed since analysis. Reanalyze.")
+    result = subprocess.run(
+        ["git", "commit", *(["--amend"] if plan.amend else []), "-F", "-"],
+        cwd=repo.root, env=dict(os.environ, GIT_INDEX_FILE=os.fspath(repo.index)),
+        input=proposed.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if output:
+        output(result)
+    if result.returncode:
+        raise SmartError(f"Git commit failed (exit {result.returncode}).")
+    head = repo.revision("HEAD").decode()
+    actual = decode(repo.git("log", "-1", "--format=%B")).strip() + "\n"
+    return head, actual

@@ -8,6 +8,11 @@ from pathlib import Path
 class SmartError(Exception):
     """An error safe to display to the user."""
 
+    def __init__(self, message, *, code="repository-state", category="repository_state"):
+        super().__init__(message)
+        self.code = code
+        self.category = category
+
 
 def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
@@ -60,6 +65,7 @@ class Repo:
     def diff(self, *args, **kwargs):
         return self.git(
             "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false",
+            "-c", "diff.autoRefreshIndex=false",
             "diff", "--no-ext-diff", "--no-textconv", "--no-color",
             "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
             "--ignore-submodules=none", *args, **kwargs,

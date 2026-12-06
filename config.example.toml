@@ -37,3 +37,7 @@ allow_existing_unpublished_commits = false
 [ui]
 personality = "agent86"         # agent86, classic, silent
 personality_source = "hybrid"  # hybrid, local, ai
+personality_frequency = "normal"  # subtle, normal, frequent
+spinner = true
+terminal_title = true
+show_elapsed_time = true

@@ -308,6 +308,88 @@ fields. Model remarks use a restricted vocabulary and can describe only
 analysis. If your provider rejects the extended schema, select `local` to
 use the standard request format.
 
+## Activity indicators
+
+During a long operation Git Smart shows the current phase, elapsed time,
+and the backend and timeout for an AI request. Batch commit positions refer
+to the selected plan. Repair and transport retry counts come from the
+operation in progress. These indicators do not estimate completion or
+describe model reasoning. Agent 86 activity labels are local.
+
+```sh
+git sm --spinner --no-title
+git sc --no-spinner --title --no-elapsed-time
+git sa --personality-source local
+```
+
+The inline spinner uses Braille frames with UTF-8 and ASCII frames otherwise.
+It is suppressed when a stream is redirected, in `--json` and silent mode,
+and on `TERM=dumb`. Title updates use the terminal's saved-title stack when
+Git Smart recognizes xterm, VTE, or iTerm2. SSH, tmux, screen, Windows Terminal,
+and other unrecognized terminals use inline feedback without title changes.
+The phase clears before prompting or printing results, including after
+Ctrl+C. A forced kill can prevent terminal cleanup.
+
+```toml
+[ui]
+personality = "agent86"
+personality_source = "hybrid"
+personality_frequency = "normal"
+spinner = true
+terminal_title = true
+show_elapsed_time = true
+```
+
+`subtle` omits opening remarks, `normal` uses the standard cadence, and
+`frequent` allows a second contextual caution. The activity label stays
+the same throughout each phase.
+
+For presentation settings, temporary CLI flags take precedence over
+environment variables, saved user settings, and application defaults in that
+order. Flags do not write the configuration file.
+
+| Setting | Temporary flag | Environment variable |
+| --- | --- | --- |
+| Inline activity | `--spinner`, `--no-spinner` | `GIT_SMART_SPINNER` |
+| Terminal title | `--title`, `--no-title` | `GIT_SMART_TERMINAL_TITLE` |
+| Elapsed time | `--elapsed-time`, `--no-elapsed-time` | `GIT_SMART_SHOW_ELAPSED_TIME` |
+| Personality | `--personality MODE` | `GIT_SMART_PERSONALITY` |
+| Personality source | `--personality-source SOURCE` | `GIT_SMART_PERSONALITY_SOURCE` |
+| Personality frequency | `--personality-frequency FREQUENCY` | `GIT_SMART_PERSONALITY_FREQUENCY` |
+
+## Manage user configuration
+
+```sh
+git sm config
+git sm config list --json
+git sm config get ui.spinner
+git sm config toggle ui.terminal_title
+git sm config set ui.personality_source local
+git sm config reset ui.spinner
+git sm config path
+git sm config edit
+```
+
+Use `git smart config` or `git sm config` from any directory. These commands
+work locally without an AI backend. The interactive menu covers appearance,
+backend, automatic execution, and publication. `list` and `get` can emit JSON
+and identify saved, default, and environment values. Sensitive values are
+redacted.
+
+`toggle` uses the saved value or its application default. It reports if an
+environment variable still overrides the result. `reset` removes the
+explicit assignment for one key. Changes such as enabling automatic commits
+or publication, or changing an AI endpoint, require approval. Use `--yes`
+when you intend to approve a sensitive change from a script.
+
+Updates validate the candidate TOML, compare the original file under a
+configuration lock, then replace it atomically. The editor works on a
+temporary draft. Common table and single-line value layouts keep comments and
+formatting. Use `edit` for layouts the targeted updater cannot safely change.
+The editor uses `GIT_EDITOR`, global Git's `core.editor`, `VISUAL`, or
+`EDITOR`, then falls back to `vi`. Use `config path` to find the active
+XDG user configuration file.
+
 ## Command reference
 
 | Option | Commands | Behavior |

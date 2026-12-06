@@ -5,6 +5,7 @@
 - Use Python 3.11 or later for application code and shell for installation.
 - Keep CLI entry points in `bin/` and shared application code in `src/git_smart/`.
 - Separate Git operations, backend requests, response validation, and terminal presentation.
+- Keep display diff styling separate from canonical diffs and staging patches. Sanitize diff text before adding terminal styling.
 - Keep model prompts in `prompts/` and response schemas in `schemas/`.
 - Keep Agent 86 remarks in `src/git_smart/personality_messages.py` and original SVGs in `assets/`.
 - Keep credentials and user configuration outside this repository.

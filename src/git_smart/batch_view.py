@@ -207,11 +207,12 @@ class PlanView:
                          prefix=indent, role="file")
 
     def diff(self, group):
-        diff = self.snapshot.staged if group.includes_staged else b""
         units = [self.units[key] for key in group.units]
-        diff += staging.selected_patch(units)
-        additions = [f"{ui.filename(unit.path)}\n{decode(unit.preview)}" for unit in units if unit.kind == "new"]
-        return safe_path("\n".join([decode(diff), *additions]))
+        proposed = ui.selected_diff(staging.selected_patch(units), [unit for unit in units if unit.kind == "new"])
+        if group.includes_staged and self.snapshot.staged:
+            return "Currently staged changes\n\n" + decode(self.snapshot.staged) + (
+                "\nProposed additions to the index\n\n" + proposed if proposed else "")
+        return proposed
 
     def hunks(self, group):
         self.out.heading("File and hunk details", blank=True)
@@ -501,6 +502,6 @@ class Review:
                 self.group(kind, payload)
 
 
-def approve(repo, groups, view, maximum, *, style="screen", verbose=False):
-    with Screens(style) as screens:
+def approve(repo, groups, view, maximum, *, style="screen", verbose=False, diff=None):
+    with Screens(style, diff=diff) as screens:
         return Review(repo, groups, view, maximum, screens, verbose).run()

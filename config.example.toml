@@ -74,3 +74,8 @@ terminal_title = true
 show_elapsed_time = true
 file_list_limit = 6
 navigation_style = "screen"
+
+[ui.diff]
+style = "standard"  # standard, word
+color = "auto"      # auto, always, never
+renderer = "auto"   # auto, builtin, external

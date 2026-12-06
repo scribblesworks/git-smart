@@ -18,7 +18,7 @@ from .git import Repo, SmartError, decode
 from .models import SchemaError, validate
 from .personality import MODES, Personality
 from .settings_registry import BACKENDS, SETTINGS
-from .safety import check_context, safe_path
+from .safety import check_context
 from .screens import Screens
 from .setup import doctor
 
@@ -60,6 +60,10 @@ def parser(action):
         kwargs = ({"action": argparse.BooleanOptionalAction} if setting.kind is bool
                   else {"type": int} if setting.kind is int else {"choices": setting.choices})
         options.add_argument("--" + setting.flag, default=None, help=setting.label, **kwargs)
+    for flag, dest, value in (("word-diff", "style", "word"), ("no-word-diff", "style", "standard"),
+                              ("color", "color", "always"), ("no-color", "color", "never")):
+        options.add_argument(f"--{flag}", dest=f"diff_{dest}", action="store_const", const=value,
+                             help=f"set diff {dest} to {value}")
     options.add_argument("--allow-sensitive", action="store_true",
                          help="authorize sending input flagged as sensitive")
     if action == "batch":
@@ -228,7 +232,10 @@ def pick_units(repo, plan, ids, screens):
         if not 1 <= index <= len(plan.units):
             continue
         if len(parts) == 2 and parts[0].lower() == "d":
-            ui.review_diff(screens, repo, safe_path(decode(plan.units[index - 1].preview)), "Hunk diff")
+            unit = plan.units[index - 1]
+            ui.review_diff(screens, repo, ui.selected_diff(unit.preview if unit.kind != "new" else b"",
+                                                           (unit,) if unit.kind == "new" else ()),
+                           f"Selected unit · {ui.filename(unit.path)}")
         elif len(parts) == 1:
             chosen.symmetric_difference_update({plan.units[index - 1].id})
 
@@ -286,7 +293,7 @@ def smart_add(repo, args, config, interactive):
             if not group or warnings or group["depends_on"]:
                 raise SmartError("Automatic staging requires a recommendation without warnings or dependencies.")
         else:
-            with Screens(args.navigation_style) as screens:
+            with Screens(args.navigation_style, diff=args.diff_preferences) as screens:
                 while True:
                     def render(out):
                         show_groups(plan, groups, recommended, seeds, args.all, out)
@@ -300,9 +307,8 @@ def smart_add(repo, args, config, interactive):
                         break
                     if answer == "d":
                         patch = staging.selected_patch(unit for unit in plan.units if unit.id in chosen)
-                        additions = [f"{ui.filename(unit.path)}\n{decode(unit.preview)}" for unit in plan.units
-                                     if unit.id in chosen and unit.kind == "new"]
-                        ui.review_diff(screens, repo, safe_path("\n".join([decode(patch), *additions])))
+                        additions = [unit for unit in plan.units if unit.id in chosen and unit.kind == "new"]
+                        ui.review_diff(screens, repo, ui.selected_diff(patch, additions), "Proposed staging changes")
                         continue
                     if answer.isdecimal() and len(answer) < 6 and 1 <= int(answer) <= len(groups):
                         group = list(groups.values())[int(answer) - 1]
@@ -389,7 +395,7 @@ def smart_commit(repo, args, config, interactive):
         if args.yes and warnings:
             raise SmartError("Automatic commit is disabled when warnings are present.")
         if interactive:
-            with Screens(args.navigation_style) as screens:
+            with Screens(args.navigation_style, diff=args.diff_preferences) as screens:
                 notice = ""
                 while True:
                     def render(out):
@@ -407,7 +413,7 @@ def smart_commit(repo, args, config, interactive):
                         guidance = screens.ask(render_message, "Additional guidance (optional): ", "")
                         break
                     if answer == "d":
-                        ui.review_diff(screens, repo, safe_path(decode(plan.diff)))
+                        ui.review_diff(screens, repo, decode(plan.diff), "Currently staged changes")
                     if answer == "e":
                         try:
                             proposed = commit.validate_message(ui.edit(repo, proposed, screens=screens))
@@ -458,6 +464,8 @@ def main(action):
                                         write=ui.remark)
         args.activity = Activity(appearance, enabled=terminal)
         args.navigation_style = appearance["navigation_style"]
+        args.diff_preferences = {key.removeprefix("diff."): value for key, value in appearance.items()
+                                 if key.startswith("diff.")}
         config = settings(action, args, user_config)
         with args.activity.run("Inspecting repository"):
             repo = Repo()

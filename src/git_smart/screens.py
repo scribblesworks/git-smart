@@ -78,10 +78,12 @@ def scroll_offset(action, offset, capacity, maximum):
 class Screens:
     """Own the alternate buffer and terminal input only during review."""
 
-    def __init__(self, style="screen"):
+    def __init__(self, style="screen", *, diff=None):
+        self.diff_preferences = {} if diff is None else diff
         self.stream = sys.stdout
-        self.enabled = (style == "screen" and self.stream.isatty() and sys.stdin.isatty()
-                        and os.getenv("TERM", "").startswith(TERMINALS))
+        self.supported = (self.stream.isatty() and sys.stdin.isatty()
+                          and os.getenv("TERM", "").startswith(TERMINALS))
+        self.enabled = style == "screen" and self.supported
         self.terminal = None
         self.offsets = {}
         self.pending = b""

@@ -83,14 +83,14 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
         if auto and existing and not include:
             raise SmartError("Pre-existing commits would be published. Use --include-existing-commits to authorize them.")
         if not auto:
-            with Screens(args.navigation_style) as screens:
+            with Screens(args.navigation_style, diff=args.diff_preferences) as screens:
                 def render(out):
                     show_publication(info, out)
                     out.actions((("P", "Push"), ("D", "Review outgoing commits"), ("L", "Leave local")))
                 while True:
                     answer = screens.ask(render, "Selection [L]: ", "l").lower()
                     if answer == "d":
-                        ui.review_diff(screens, repo, "\n".join(outgoing), "Outgoing commits")
+                        ui.review_diff(screens, repo, "\n".join(outgoing), "Outgoing commits", changes=False)
                     elif answer == "p":
                         break
                     elif answer in ("l", "q"):
@@ -328,7 +328,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         if execute and interactive and groups:
             selected, approvals = batch_view.approve(
                 repo, groups, view, maximum, style=args.navigation_style,
-                verbose=args.verbose or args.debug,
+                verbose=args.verbose or args.debug, diff=args.diff_preferences,
             )
             if selected == "r":
                 continue

@@ -233,6 +233,54 @@ Run `python3 tests/navigation_demo.py` for a fixture with no AI calls or Git
 operations. Select group 8, inspect its warnings and diff, approve it, and
 return to the plan to see the eligibility count change.
 
+### Diff appearance
+
+The built-in viewer uses Git's unified diff layout and colors by default.
+File and hunk headers identify the patch. In word mode, the viewer adds
+emphasis to changed spans while retaining separate removed and added lines.
+Plain mode keeps the same diff markers without color.
+
+In a built-in diff view, enter `W` to toggle word highlighting, `C` to toggle
+color, or `B` to return. Changes apply to this invocation. The viewer
+keeps its scroll position when the display mode changes. Smart add and batch
+group diffs show the selected units. Smart commit shows the staged patch.
+For a complete working-tree diff of a file, use `git diff -- path/to/file`.
+
+| Persistent key | Values | Default |
+| --- | --- | --- |
+| `ui.diff.style` | `standard`, `word` | `standard` |
+| `ui.diff.color` | `auto`, `always`, `never` | `auto` |
+| `ui.diff.renderer` | `auto`, `builtin`, `external` | `auto` |
+
+```sh
+git sm --word-diff
+git sa --no-word-diff
+git sc --no-color
+git sm --color --diff-renderer builtin
+git sm config set ui.diff.style word
+git sm config get ui.diff.style
+git sm config reset ui.diff.style
+```
+
+Use `--diff-style`, `--diff-color`, and `--diff-renderer` on any review
+command. Their environment variables are `GIT_SMART_DIFF_STYLE`,
+`GIT_SMART_DIFF_COLOR`, and `GIT_SMART_DIFF_RENDERER`. Command-line flags
+take precedence over environment variables and saved settings. `NO_COLOR`,
+redirected output, and unsupported terminals suppress built-in ANSI styling.
+With `auto` color, the viewer honors Git's diff color setting and its old,
+new, file header, and hunk colors.
+
+With `auto` or `external` renderer selection, Git Smart uses an explicit
+`GIT_PAGER`, global `core.pager`, or `PAGER` when available. Otherwise it
+uses the built-in viewer. Select `builtin` to keep Git Smart's scroll and
+style controls. If a pager is configured, `P` opens it from that viewer.
+Use `GIT_PAGER='less -R'` for native paging, or `GIT_PAGER=delta` if Delta
+is installed and you want its own rendering and controls. Repository-local
+pager and external-diff commands are ignored. These options change the
+display only and leave the staging patch and AI request unchanged.
+
+[Actual terminal captures](docs/diff-review-capture.txt) · [ANSI capture](docs/diff-review-capture.ansi)
+
 ### Warnings
 
 | Terminal label | Batch behavior |

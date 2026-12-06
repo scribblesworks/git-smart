@@ -8,7 +8,7 @@ import textwrap
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import commit
+from . import commit, diff_display
 from .git import SmartError, decode
 from .safety import safe_path
 from .terminal import external
@@ -33,35 +33,98 @@ def ask(label, default=""):
         return "q"
 
 
-def external_pager(repo, value, *, screens=None):
-    command = decode(repo.git("var", "GIT_PAGER", check=False)).strip()
-    if not command or command == "cat" or not sys.stdout.isatty():
+def configured_pager(repo):
+    # Shell commands from repository-local pager settings are not trusted.
+    if "GIT_PAGER" in os.environ:
+        return os.environ["GIT_PAGER"].strip()
+    configured = repo.git("config", "--global", "--get", "core.pager", check=False)
+    return decode(configured).strip() if configured else os.getenv("PAGER", "").strip()
+
+
+def external_pager(repo, value, *, screens=None, command=None):
+    if command is None:
+        command = configured_pager(repo)
+        value = clean(value)
+    if not command or command == "cat" or not sys.stdout.isatty() or os.getenv("TERM") in (None, "", "dumb"):
         return False
     env = dict(os.environ)
     env.setdefault("LESS", "R")
     with external(screens=screens, restore_cursor=True):
         result = subprocess.run(["sh", "-c", command], cwd=repo.root,
-                                input=clean(value).encode(), env=env, check=False)
+                                input=value.encode(), env=env, check=False)
     return result.returncode == 0
 
 
-def pager(repo, value):
-    if not external_pager(repo, value):
-        print(clean(value))
+def selected_diff(patch, additions):
+    """Show untracked text as additions without constructing an operational patch."""
+    sections = [decode(patch)] if patch else []
+    for unit in additions:
+        path = filename(unit.path)
+        content = decode(unit.preview)
+        lines = content.removesuffix("\n").split("\n")
+        header = f"diff --git /dev/null {path}\n--- /dev/null\n+++ {path}"
+        if not content or unit.preview == b"[binary content omitted]":
+            detail = "Binary files differ" if content else "new file mode (empty file)"
+            sections.append(f"{header}\n{detail}\n")
+            continue
+        body = "\n".join("+" + line for line in lines)
+        suffix = "" if content.endswith("\n") else "\n\\ No newline at end of file"
+        sections.append(f"{header}\n@@ -0,0 +1,{len(lines)} @@\n{body}{suffix}\n")
+    return "".join(sections)
 
 
-def review_diff(screens, repo, value, title="Complete diff"):
-    if external_pager(repo, value, screens=screens):
-        return
+def review_diff(screens, repo, value, title="Complete diff", *, changes=True):
+    preferences = screens.diff_preferences
+    value = "\n".join(line.expandtabs(4) for line in clean(safe_path(value)).split("\n"))
+    supported = screens.supported
+    color_allowed = supported and "NO_COLOR" not in os.environ
+    renderer = preferences.get("renderer", "auto")
+    command = configured_pager(repo) if supported else ""
+    pager_available = bool(command and command != "cat")
+    colors = None
+    git_colors = True
+    if changes and color_allowed and preferences.get("color", "auto") == "auto":
+        git_colors = repo.git("config", "--get-colorbool", "color.diff", "true", check=False).strip() != b"false"
 
-    def render(out):
-        out.heading(title)
-        out.blank()
-        out.raw(value or "No diff available.")
-        out.actions((("B", "Return"),))
+    def appearance():
+        nonlocal colors
+        color = preferences.get("color", "auto")
+        enabled = changes and color_allowed and (color == "always" or (color == "auto" and git_colors))
+        if enabled and colors is None:
+            colors = diff_display.palette(repo)
+        word = preferences.get("style", "standard") == "word"
+        mode = "Plain" if not enabled else "Word" if word else "Standard"
+        return mode, diff_display.render(value, colors if enabled else None, word=word) if changes else value
 
-    while screens.ask(render, "Selection [B]: ", "b", key=("diff", title)).lower() not in ("b", "q"):
-        pass
+    if pager_available and renderer != "builtin":
+        if external_pager(repo, appearance()[1], screens=screens, command=command):
+            return
+
+    while True:
+        mode, body = appearance()
+
+        def render(out):
+            out.heading(title)
+            out.blank()
+            # Only the display renderer can add trusted SGR sequences.
+            print(body or "No diff available.", file=out.stream)
+            actions = []
+            if changes:
+                out.control_text(f"Diff style: {mode}")
+                actions.extend((("W", "Toggle word highlighting"), ("C", "Toggle color")))
+            if pager_available:
+                actions.append(("P", "Open external pager"))
+            out.actions([*actions, ("B", "Return")])
+
+        answer = screens.ask(render, "Selection [B]: ", "b", key=("diff", title)).lower()
+        if answer in ("b", "q"):
+            return
+        if changes and answer == "w":
+            preferences["style"] = "standard" if preferences.get("style") == "word" else "word"
+        elif changes and answer == "c":
+            preferences["color"] = "always" if mode == "Plain" else "never"
+        elif pager_available and answer == "p":
+            external_pager(repo, body, screens=screens, command=command)
 
 
 def edit(repo, message, *, screens=None):
@@ -169,6 +232,13 @@ class Display:
         self.text(safe_path(explanation), prefix=prefix, indent=indent + "  ", prefix_role=severity)
         if resolution:
             self.text(safe_path(resolution), prefix=indent + "  ", role="file")
+
+    def control_text(self, value):
+        if self.controls is None:
+            self.blank()
+            self.text(value)
+        else:
+            Display(self.controls, self.width, colors=self.colors).text(value)
 
     def actions(self, actions):
         if self.controls is not None:

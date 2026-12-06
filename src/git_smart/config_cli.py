@@ -203,7 +203,7 @@ def menu(path):
                         choices = reasoning_choices(config, key)
                         reasoning = key.endswith("reasoning_effort")
                         backend_choice = key.endswith(".backend")
-                        numbered = reasoning or backend_choice
+                        numbered = reasoning or backend_choice or key.startswith("ui.diff.")
                         def setting_view(out):
                             out.heading(setting.label)
                             out.text(f"Current saved value: {formatted(inspection(config, key)['persistent_value'])}")

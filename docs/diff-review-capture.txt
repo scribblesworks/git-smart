@@ -1,0 +1,143 @@
+=== Standard · 83 columns ===
+Proposed changes · Group [1]
+
+diff --git a/arcane/compose.yaml b/arcane/compose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versions.tf
+--- a/infra/versions.tf
++++ b/infra/versions.tf
+@@ -4,3 +4,3 @@ terraform {
+   required_version = ">= 1.7"
+-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=am
+Lines 1–17 of 29
+Diff style: Standard
+
+Available actions
+
+  [W]  Toggle word highlighting
+  [C]  Toggle color
+  [B]  Return
+
+Selection [B]:
+
+=== Word · same viewport ===
+Proposed changes · Group [1]
+
+diff --git a/arcane/compose.yaml b/arcane/compose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versions.tf
+--- a/infra/versions.tf
++++ b/infra/versions.tf
+@@ -4,3 +4,3 @@ terraform {
+   required_version = ">= 1.7"
+-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=am
+Lines 1–17 of 29
+Diff style: Word
+
+Available actions
+
+  [W]  Toggle word highlighting
+  [C]  Toggle color
+  [B]  Return
+
+Selection [B]:
+
+=== Plain · scroll position retained ===
+Proposed changes · Group [1]
+diff --git a/arcane/compose.yaml b/arcane/compose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versions.tf
+--- a/infra/versions.tf
++++ b/infra/versions.tf
+@@ -4,3 +4,3 @@ terraform {
+   required_version = ">= 1.7"
+-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=am
+d64&feature=scheduler"
+Lines 2–18 of 29
+Diff style: Plain
+
+Available actions
+
+  [W]  Toggle word highlighting
+  [C]  Toggle color
+  [B]  Return
+
+Selection [B]:
+
+=== Plain · resized to 46 columns ===
+Proposed changes · Group [1]
+diff --git a/arcane/compose.yaml b/arcane/com
+pose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versio
+Lines 2–13 of 33
+Diff style: Plain
+
+Available actions
+
+  [W]  Toggle word highlighting
+  [C]  Toggle color
+  [B]  Return
+
+Selection [B]:
+
+=== Explicit external pager · less -R ===
+ diff --git a/arcane/compose.yaml b/arcane/compose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versions.tf
+--- a/infra/versions.tf
++++ b/infra/versions.tf
+@@ -4,3 +4,3 @@ terraform {
+   required_version = ">= 1.7"
+-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=amd64&feature=scheduler"
++  source = "registry.example.test/shared/worker?ref=v2.4.0&platform=linux&arch=amd64&feature=scheduler"
+ }
+diff --git a/docs/setup.md b/docs/setup.md
+--- a/docs/setup.md
++++ b/docs/setup.md
+@@ -12,3 +12,3 @@ Deployment
+ Use a configuration file.
+-Start the worker with two concurrent jobs.
++Start the worker with four concurrent jobs.
+ Check the service logs for details.
+(END)

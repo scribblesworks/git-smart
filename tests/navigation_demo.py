@@ -10,8 +10,11 @@ from git_smart import batch_view
 class FixtureRepo:
     root = Path.cwd()
 
-    def git(self, command, variable, check):
+    def git(self, command, *args, check):
+        if command == "config":
+            return b""
         assert command == "var"
+        variable, = args
         if variable == "GIT_PAGER":
             return os.getenv("GIT_PAGER", "less").encode()
         if variable == "GIT_EDITOR":

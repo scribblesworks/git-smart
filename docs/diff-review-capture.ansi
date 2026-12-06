@@ -1,0 +1,143 @@
+=== Standard · 83 columns ===
+[1mProposed changes · Group [1][0m
+
+[1mdiff --git a/arcane/compose.yaml b/arcane/compose.yaml[0m
+[1m--- a/arcane/compose.yaml[0m
+[1m+++ b/arcane/compose.yaml[0m
+[36m@@ -18,4 +18,4 @@ services:[0m
+     environment:
+[31m-      APP_URL: ${APP_URL}[0m
+[31m-      WORKERS: 2[0m
+[32m+      ARCANE_APP_URL: ${APP_URL}[0m
+[32m+      WORKERS: 4[0m
+     restart: unless-stopped
+[1mdiff --git a/infra/versions.tf b/infra/versions.tf[0m
+[1m--- a/infra/versions.tf[0m
+[1m+++ b/infra/versions.tf[0m
+[36m@@ -4,3 +4,3 @@ terraform {[0m
+   required_version = ">= 1.7"
+[31m-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=am[0m
+Lines 1–17 of 29
+Diff style: Standard
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Word · same viewport ===
+[1mProposed changes · Group [1][0m
+
+[1mdiff --git a/arcane/compose.yaml b/arcane/compose.yaml[0m
+[1m--- a/arcane/compose.yaml[0m
+[1m+++ b/arcane/compose.yaml[0m
+[36m@@ -18,4 +18,4 @@ services:[0m
+     environment:
+[31m-      APP_URL: ${APP_URL}[0m
+[31m-      WORKERS: [1;4m2[0m[31m[0m
+[32m+      [1;4mARCANE_[0m[32mAPP_URL: ${APP_URL}[0m
+[32m+      WORKERS: [1;4m4[0m[32m[0m
+     restart: unless-stopped
+[1mdiff --git a/infra/versions.tf b/infra/versions.tf[0m
+[1m--- a/infra/versions.tf[0m
+[1m+++ b/infra/versions.tf[0m
+[36m@@ -4,3 +4,3 @@ terraform {[0m
+   required_version = ">= 1.7"
+[31m-  source = "registry.example.test/shared/worker?ref=v2.[1;4m3[0m[31m.[1;4m4[0m[31m&platform=linux&arch=am[0m
+Lines 1–17 of 29
+Diff style: Word
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Plain · scroll position retained ===
+[1mProposed changes · Group [1][0m
+diff --git a/arcane/compose.yaml b/arcane/compose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versions.tf
+--- a/infra/versions.tf
++++ b/infra/versions.tf
+@@ -4,3 +4,3 @@ terraform {
+   required_version = ">= 1.7"
+-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=am
+d64&feature=scheduler"
+Lines 2–18 of 29
+Diff style: Plain
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Plain · resized to 46 columns ===
+[1mProposed changes · Group [1][0m
+diff --git a/arcane/compose.yaml b/arcane/com
+pose.yaml
+--- a/arcane/compose.yaml
++++ b/arcane/compose.yaml
+@@ -18,4 +18,4 @@ services:
+     environment:
+-      APP_URL: ${APP_URL}
+-      WORKERS: 2
++      ARCANE_APP_URL: ${APP_URL}
++      WORKERS: 4
+     restart: unless-stopped
+diff --git a/infra/versions.tf b/infra/versio
+Lines 2–13 of 33
+Diff style: Plain
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Explicit external pager · less -R ===
+ [0m[1mdiff --git a/arcane/compose.yaml b/arcane/compose.yaml[0m[m
+[1m--- a/arcane/compose.yaml[0m[m
+[1m+++ b/arcane/compose.yaml[0m[m
+[36m@@ -18,4 +18,4 @@ services:[0m[m
+     environment:[m
+[31m-      APP_URL: ${APP_URL}[0m[m
+[31m-      WORKERS: 2[0m[m
+[32m+      ARCANE_APP_URL: ${APP_URL}[0m[m
+[32m+      WORKERS: 4[0m[m
+     restart: unless-stopped[m
+[1mdiff --git a/infra/versions.tf b/infra/versions.tf[0m[m
+[1m--- a/infra/versions.tf[0m[m
+[1m+++ b/infra/versions.tf[0m[m
+[36m@@ -4,3 +4,3 @@ terraform {[0m[m
+   required_version = ">= 1.7"[m
+[31m-  source = "registry.example.test/shared/worker?ref=v2.3.4&platform=linux&arch=amd[m[31m64&feature=scheduler"[0m[m
+[32m+  source = "registry.example.test/shared/worker?ref=v2.4.0&platform=linux&arch=amd[m[32m64&feature=scheduler"[0m[m
+ }[m
+[1mdiff --git a/docs/setup.md b/docs/setup.md[0m[m
+[1m--- a/docs/setup.md[0m[m
+[1m+++ b/docs/setup.md[0m[m
+[36m@@ -12,3 +12,3 @@ Deployment[0m[m
+ Use a configuration file.[m
+[31m-Start the worker with two concurrent jobs.[0m[m
+[32m+Start the worker with four concurrent jobs.[0m[m
+ Check the service logs for details.[m
+[7m(END)

@@ -2,9 +2,11 @@
 
 import copy
 import fcntl
+import getpass
 import json
 import os
 import re
+import socket
 import stat
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
@@ -38,6 +40,25 @@ def validate(contents):
     for key in SETTINGS:
         persistent(config, key)
     return config
+
+
+def add_privacy_profile(contents, home):
+    config = validate(contents)
+    try:
+        username = getpass.getuser()
+    except (KeyError, OSError):
+        username = ""
+    hostname = socket.gethostname()
+    candidates = {
+        "usernames": username,
+        "hostnames": hostname if hostname.lower() not in ("localhost", "localhost.localdomain") else "",
+        "paths": str(home).rstrip("/") + "/" if home.parent != home else "",
+    }
+    for category, value in candidates.items():
+        key = f"review.privacy.{category}"
+        if 2 <= len(value) <= 512 and value.isprintable() and persistent(config, key)[1] == "default":
+            contents = update(contents, key, [value])
+    return contents
 
 
 def toml_value(value):

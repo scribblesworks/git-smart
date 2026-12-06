@@ -139,6 +139,12 @@ scripts, or services automatically.
 
 ### Local privacy and historical scope
 
+Run `git smart config privacy-profile` to fill unset privacy settings with
+your local username, hostname, and home directory. You can also run
+`./install.sh --privacy-profile` during installation or an upgrade.
+Both commands save the profile in your user configuration and preserve
+values you have already set, including empty lists.
+
 Configure identifiers in trusted user configuration. Git Smart compares
 them locally and withholds matching file content from the AI request.
 

@@ -21,6 +21,17 @@ class ReviewTest(test_git_smart.GitFixture):
     def result(self, *args):
         return json.loads(self.cli("review", "--json", *args).stdout)
 
+    def test_empty_privacy_profile_suggests_config_command_in_text_output(self):
+        self.seed({"README.md": "# Fixture\n"})
+        args = ("--privacy", "--backend", "disabled")
+        output = self.cli("review", *args).stdout
+        self.assertIn("Privacy profile is empty", output)
+        self.assertIn("git smart config privacy-profile", output)
+        self.assertNotIn("git smart config privacy-profile", json.dumps(self.result(*args)))
+
+        self.cli("batch", "config", "set", "review.privacy.hostnames", '["fixture-host"]', "--yes")
+        self.assertNotIn("git smart config privacy-profile", self.cli("review", *args).stdout)
+
     def test_disabled_alias_config_local_findings_and_clean_tree(self):
         self.prepare()
         disabled = self.result("--public-ready", "--backend", "disabled")

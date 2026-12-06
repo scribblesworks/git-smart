@@ -1,5 +1,6 @@
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -99,10 +100,52 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("CLI executable not detected", result.stdout)
         self.assertEqual(tomllib.loads(self.config.read_text())["general"]["backend"], "codex")
+        self.assertNotIn("review", tomllib.loads(self.config.read_text()))
         result = subprocess.run(["git", "sm", "doctor"], cwd=self.home, env=self.env,
                                 text=True, capture_output=True, check=True)
         self.assertIn("Git aliases: Registered", result.stdout)
         self.assertIn("No AI inference requests were made", result.stdout)
+
+    def test_opt_in_privacy_profile_on_install_and_upgrade(self):
+        self.env["LOGNAME"] = "fixture-privacy-user"
+        result = self.install("--defaults", "--backend", "disabled", "--privacy-profile")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        privacy = tomllib.loads(self.config.read_text())["review"]["privacy"]
+        self.assertEqual(privacy["usernames"], ["fixture-privacy-user"])
+        self.assertEqual(privacy["paths"], [str(self.home) + "/"])
+        hostname = socket.gethostname()
+        if hostname.lower() not in ("localhost", "localhost.localdomain") and len(hostname) >= 2:
+            self.assertEqual(privacy["hostnames"], [hostname])
+            self.assertNotIn(hostname, result.stdout + result.stderr)
+        self.assertNotIn("fixture-privacy-user", result.stdout + result.stderr)
+
+        self.config.write_text('[review.privacy]\n# Intentional opt-out\nusernames = []\n')
+        result = self.install("--non-interactive", "--privacy-profile")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.config.read_text()
+        self.assertIn("# Intentional opt-out", before)
+        privacy = tomllib.loads(before)["review"]["privacy"]
+        self.assertEqual(privacy["usernames"], [])
+        self.assertEqual(privacy["paths"], [str(self.home) + "/"])
+        self.assertEqual(self.install("--privacy-profile").returncode, 0)
+        self.assertEqual(self.config.read_text(), before)
+
+    def test_config_privacy_profile_outside_repository(self):
+        self.fixture("codex")
+        self.env["LOGNAME"] = "fixture-privacy-user"
+        result = self.install("--defaults")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.config.unlink()
+        for alias in ("smart", "sm"):
+            result = subprocess.run(["git", alias, "config", "privacy-profile"], cwd=self.home, env=self.env,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("fixture-privacy-user", result.stdout + result.stderr)
+            privacy = tomllib.loads(self.config.read_text())["review"]["privacy"]
+            self.assertEqual(privacy["usernames"], ["fixture-privacy-user"])
+            self.assertEqual(privacy["paths"], [str(self.home) + "/"])
+        self.assertIn("Privacy profile unchanged.", result.stdout)
+        self.assertFalse((self.home / "backend-called").exists())
 
     def test_http_setup_and_secret_redaction(self):
         bad = self.install("--non-interactive", "--backend", "openai_compatible",

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 from . import config_file, ui
@@ -235,6 +236,7 @@ def main(argv):
                                       epilog="Warning policy: info and advisory permit execution. review_required "
                                              "requires group approval. Sensitive-content safeguards are mandatory.")
     commands = options.add_subparsers(dest="operation")
+    commands.add_parser("privacy-profile", help="fill unset review privacy settings with local identifiers")
     for name in ("list", "get", "set", "toggle", "reset", "path", "edit"):
         command = commands.add_parser(name)
         if name in ("get", "set", "toggle", "reset"):
@@ -252,6 +254,11 @@ def main(argv):
             raise SmartError("Unknown setting. Use git sm config list to see supported keys.")
         if args.operation == "path":
             print(path)
+        elif args.operation == "privacy-profile":
+            before, identity = config_file.load(path)
+            contents = config_file.add_privacy_profile(before, Path.home())
+            config_file.save(path, before, identity, contents)
+            print("Basic privacy profile saved." if contents != before else "Privacy profile unchanged.")
         elif args.operation == "edit":
             edit(path, args.yes)
         elif args.operation in ("set", "toggle", "reset"):

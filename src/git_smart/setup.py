@@ -148,12 +148,15 @@ def install(root, argv):
     parser.add_argument("--backend", choices=BACKENDS, help="select a backend for a fresh installation")
     parser.add_argument("--endpoint", help="HTTP backend URL without credentials, for fresh installations")
     parser.add_argument("--model", help="backend model for a fresh installation")
+    parser.add_argument("--privacy-profile", action="store_true",
+                        help="save the local hostname, username, and home path in unset review privacy settings")
     args = parser.parse_args(argv)
     out = ui.Display()
     try:
         path = config_path()
         fresh = not (path.exists() or path.is_symlink())
-        destination = Path.home() / ".local/bin"
+        home = Path.home()
+        destination = home / ".local/bin"
         for key, action in ALIASES.items():
             entries = alias_entries(key)
             if entries and entries != [alias_value(action)]:
@@ -180,17 +183,22 @@ def install(root, argv):
             if not target.is_symlink():
                 target.symlink_to(source)
         out.text("Application installed", prefix="  ✓ ", prefix_role="success")
-        if fresh:
+        if fresh or args.privacy_profile:
             before, identity = config_file.load(path)
-            if identity is not None:
-                raise SmartError("Configuration appeared during setup. Rerun the installer.")
-            contents = '# Git Smart user configuration\n'
-            # Preserve the fresh install's existing additional secret filters.
-            values["general.exclude"] = ["*.tfvars", "*.tfvars.json"]
-            for key, value in values.items():
-                contents = config_file.update(contents, key, value)
-            config_file.save(path, before, identity, contents, create=True)
-        out.text("Configuration saved" if fresh else "Existing configuration preserved",
+            if fresh != (identity is None):
+                raise SmartError("Configuration changed during setup. Rerun the installer.")
+            contents = before
+            if fresh:
+                contents = '# Git Smart user configuration\n'
+                # Preserve the fresh install's existing additional secret filters.
+                values["general.exclude"] = ["*.tfvars", "*.tfvars.json"]
+                for key, value in values.items():
+                    contents = config_file.update(contents, key, value)
+            if args.privacy_profile:
+                contents = config_file.add_privacy_profile(contents, home)
+            config_file.save(path, before, identity, contents, create=fresh)
+        out.text("Configuration saved" if fresh or (args.privacy_profile and contents != before)
+                 else "Existing configuration preserved",
                  prefix="  ✓ ", prefix_role="success")
         for key, action in ALIASES.items():
             entries = alias_entries(key)

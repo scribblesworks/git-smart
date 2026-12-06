@@ -438,6 +438,10 @@ def run(repo, args, config, interactive, analyze):
         out.text(f"Working tree: {tree}")
         out.text(f"Backend: {BACKEND_LABELS[backend]} · Writing standard: {STANDARDS[scope['standard']]}")
         out.text(note)
+        if not identifiers:
+            out.text("Privacy profile is empty. General privacy checks still run.")
+            out.text("To fill in your basic profile, run:")
+            out.text("git smart config privacy-profile", prefix="  ", role="file")
         out.text("Formal writing compliance: not evaluated.")
         count = sum(finding.edits != [] and finding.state == "outstanding" for finding in findings)
         out.blank()

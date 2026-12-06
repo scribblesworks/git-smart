@@ -52,6 +52,26 @@ class ActivityTest(unittest.TestCase):
         self.assertFalse(activity.active)
         self.assertFalse(any(thread.name == "git-smart-activity" for thread in threading.enumerate()))
 
+    def test_nested_suspension_stops_and_restores_animation(self):
+        from git_smart.terminal import external
+
+        stream = Terminal()
+        activity = Activity(enabled=True, stream=stream, env={"TERM": "xterm", "XTERM_VERSION": "test"},
+                            delay=0, interval=0.01)
+        with activity.run("Waiting"):
+            self.assertTrue(stream.shown.wait(1))
+            with external(activity=activity):
+                before = stream.getvalue()
+                self.assertTrue(before.endswith(CLEAR + RESTORE_TITLE))
+                stream.shown.clear()
+                with external(activity=activity):
+                    self.assertFalse(stream.shown.wait(0.07))
+                self.assertFalse(stream.shown.wait(0.07))
+                self.assertEqual(stream.getvalue(), before)
+            self.assertTrue(stream.shown.wait(1))
+        self.assertEqual(stream.getvalue().count(SAVE_TITLE), 2)
+        self.assertEqual(stream.getvalue().count(RESTORE_TITLE), 2)
+
     def test_ascii_and_no_title_for_unknown_or_multiplexed_terminals(self):
         for env in ({"TERM": "xterm-256color"}, {"TERM": "xterm", "XTERM_VERSION": "test", "SSH_TTY": "test"},
                     {"TERM": "tmux-256color", "XTERM_VERSION": "test"},
@@ -192,7 +212,8 @@ class ActivityTerminalTest(test_git_smart.GitFixture):
         hook = self.write(".git/hooks/pre-commit", "#!/bin/sh\nsleep .35\n")
         hook.chmod(0o755)
         output = self.terminal("batch", [], args=("--auto",))
-        self.assertIn("Committing (1/2)", output)
-        self.assertIn("Committing (2/2)", output)
+        self.assertIn("[1/2] fix(batch)", output)
+        self.assertIn("[2/2] fix(batch)", output)
+        self.assertEqual(output.count("Creating commit…"), 2)
         self.assertRegex(output, r"Commits created\s+2")
         self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")

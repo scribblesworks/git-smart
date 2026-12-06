@@ -193,6 +193,12 @@ Reproduce the fixture in any terminal with `python3 tests/terminal_demo.py`.
 It needs no Git repository or AI request.
 
 In automatic mode, Git Smart skips review-required groups and their dependents.
+`--auto` skips Git Smart's approval prompts. Git signing, SSH authentication,
+credential helpers, and hooks can still prompt. Git Smart pauses activity and
+title updates during commit and publication so those tools can use the terminal.
+When a runner has no controlling terminal, configure its normal Git
+authentication and signing before running automatic mode. A failed commit
+leaves the staged changes available for review and prevents publication.
 An existing staged diff can belong to the first commit only. If the batch
 cannot commit that staged diff, it leaves the index alone and skips work that
 could mix with it. If an excluded path is already staged, the batch stops for
@@ -430,6 +436,8 @@ Git Smart recognizes xterm, VTE, or iTerm2. SSH, tmux, screen, Windows Terminal,
 and other unrecognized terminals use inline feedback without title changes.
 The phase clears before prompting or printing results, including after
 Ctrl+C. A forced kill can prevent terminal cleanup.
+
+[Simulated signing and publication terminal capture](docs/signing-terminal-capture.txt)
 
 ```toml
 [ui]

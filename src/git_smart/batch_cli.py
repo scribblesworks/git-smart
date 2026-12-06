@@ -8,12 +8,13 @@ from collections import Counter
 from . import batch, batch_view, commit, planning, publication, staging, ui
 from .git import SmartError, decode
 from .safety import safe_path
+from .terminal import external
 from .screens import Screens
 
 
 def add_options(options):
     execution = options.add_mutually_exclusive_group()
-    execution.add_argument("--auto", action="store_true", help="commit eligible groups without prompting")
+    execution.add_argument("--auto", action="store_true", help="skip Git Smart approvals (native signing and authentication may still prompt)")
     execution.add_argument("--interactive", action="store_true", help="override the configured automatic mode")
     options.add_argument("--repair-attempts", type=int, metavar="N",
                          help="targeted repair attempts for a rejected plan (0 to 5)")
@@ -69,7 +70,7 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
     if not execute or target is None:
         return 3 if info["status"] == "blocked" else 0
     try:
-        with args.activity.run("Validating remote"):
+        with external(activity=args.activity, restore_cursor=not args.json):
             if publication.advertised(repo, target) != base:
                 raise SmartError("Remote changed during batch execution. Review the outgoing commits again.")
             outgoing = publication.outgoing(repo, base, head)
@@ -95,11 +96,10 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
                     elif answer in ("l", "q"):
                         info.update(status="left_local")
                         return 0
-        publication.publish(
-            repo, target, base, head, args.set_upstream,
-            validation_context=lambda: args.activity.run("Validating remote"),
-            push_context=lambda: args.activity.run(f"Pushing to {target.remote}"),
-        )
+        if not args.json and not args.presentation.silent:
+            ui.Display().text(f"Pushing to {target.label()}…")
+        with external(activity=args.activity, restore_cursor=not args.json):
+            publication.publish(repo, target, base, head, args.set_upstream)
         info.update(status="pushed")
         return 0
     except SmartError as exc:
@@ -165,9 +165,10 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             if not args.json and not args.presentation.silent and group.units:
                 ui.Display().text("Staged " + ui.count_label(len(group.units), "unit") + ".", prefix="    ")
             proposed = regenerate(staged) if prepared.transformed else group.message
-            new_head, message = ui.active_commit(
-                args.activity, f"Committing ({number}/{len(runnable)})", repo, staged, proposed,
-                output=None if args.json else show_commit_output,
+            if not args.json and not args.presentation.silent:
+                ui.Display().text("Creating commit…", prefix="    ")
+            new_head, message = ui.create_commit(
+                args.activity, repo, staged, proposed, output=None if args.json else show_commit_output,
             )
             item.update(commit=new_head, message=message)
             batch.verify_commit(repo, head, new_head, branch, prepared.entries)
@@ -344,7 +345,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
     can_execute = execute and not staged_exclusions and (bool(groups) or push)
     target, base = None, b""
     if push:
-        with args.activity.run("Validating publication target"):
+        with external(activity=args.activity, restore_cursor=not args.json):
             info, target, base = publication_preview(repo, args, remote, snapshot.head, not can_execute)
         if info["status"] == "preview":
             blockers = []
@@ -405,7 +406,8 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 view.group_heading(group, blocked=state == "failed")
                 indent = " " * (view.number_width + 1)
                 if item.get("reason"):
-                    out.text(item["reason"].capitalize() + ".", prefix=indent)
+                    reason = item["reason"]
+                    out.text(reason[:1].upper() + reason[1:].rstrip(".") + ".", prefix=indent)
                 view.group_warnings(group, indent=indent)
                 if item.get("commit"):
                     out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix=indent)

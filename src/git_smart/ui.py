@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from . import commit
 from .git import SmartError, decode
 from .safety import safe_path
+from .terminal import external
 
 
 
@@ -32,14 +33,15 @@ def ask(label, default=""):
         return "q"
 
 
-def external_pager(repo, value):
+def external_pager(repo, value, *, screens=None):
     command = decode(repo.git("var", "GIT_PAGER", check=False)).strip()
     if not command or command == "cat" or not sys.stdout.isatty():
         return False
     env = dict(os.environ)
     env.setdefault("LESS", "R")
-    result = subprocess.run(["sh", "-c", command], cwd=repo.root,
-                            input=clean(value).encode(), env=env, check=False)
+    with external(screens=screens, restore_cursor=True):
+        result = subprocess.run(["sh", "-c", command], cwd=repo.root,
+                                input=clean(value).encode(), env=env, check=False)
     return result.returncode == 0
 
 
@@ -49,12 +51,9 @@ def pager(repo, value):
 
 
 def review_diff(screens, repo, value, title="Complete diff"):
-    # Check whether an external pager exists before suspending the application.
-    command = decode(repo.git("var", "GIT_PAGER", check=False)).strip()
-    if command and command != "cat" and sys.stdout.isatty():
-        with screens.suspended():
-            if external_pager(repo, value):
-                return
+    if external_pager(repo, value, screens=screens):
+        return
+
     def render(out):
         out.heading(title)
         out.blank()
@@ -65,29 +64,28 @@ def review_diff(screens, repo, value, title="Complete diff"):
         pass
 
 
-def edit(repo, message):
+def edit(repo, message, *, screens=None):
     command = decode(repo.git("var", "GIT_EDITOR", check=False)).strip()
     if not command:
         raise SmartError("Git editor is unavailable.")
     with TemporaryDirectory(prefix="git-smart-editor-") as directory:
         path = Path(directory) / "COMMIT_EDITMSG"
         path.write_text(message, encoding="utf-8")
-        result = subprocess.run(
-            ["sh", "-c", command + ' "$@"', "git-smart-editor", str(path)], cwd=repo.root
-        )
+        with external(screens=screens, restore_cursor=True):
+            result = subprocess.run(
+                ["sh", "-c", command + ' "$@"', "git-smart-editor", str(path)], cwd=repo.root
+            )
         if result.returncode:
             raise SmartError("Git editor failed.")
         return path.read_text(encoding="utf-8")
 
 
-def active_commit(activity, label, repo, plan, message, *, output=None):
-    results = []
-    try:
-        with activity.run(label):
-            return commit.execute(repo, plan, message, output=results.append if output else None)
-    finally:
-        for result in results:
-            output(result)
+def create_commit(activity, repo, plan, message, *, status="", output=None):
+    with external(activity=activity, restore_cursor=output is not None):
+        if status:
+            Display().text(status)
+            sys.stdout.flush()
+        return commit.execute(repo, plan, message, output=output)
 
 
 STYLES = {"heading": 1, "subject": 1, "key": 1, "file": 2,

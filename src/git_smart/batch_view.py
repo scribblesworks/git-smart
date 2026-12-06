@@ -361,8 +361,7 @@ class Review:
 
     def edit(self, group):
         try:
-            with self.screens.suspended():
-                group.message = commit.validate_message(ui.edit(self.repo, group.message))
+            group.message = commit.validate_message(ui.edit(self.repo, group.message, screens=self.screens))
             self.notice = "Commit message updated."
         except SmartError as exc:
             self.notice = str(exc)

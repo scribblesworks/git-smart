@@ -410,8 +410,7 @@ def smart_commit(repo, args, config, interactive):
                         ui.review_diff(screens, repo, safe_path(decode(plan.diff)))
                     if answer == "e":
                         try:
-                            with screens.suspended():
-                                proposed = commit.validate_message(ui.edit(repo, proposed))
+                            proposed = commit.validate_message(ui.edit(repo, proposed, screens=screens))
                         except SmartError as exc:
                             notice = str(exc)
                     if answer == ("c" if warnings else "y"):
@@ -424,7 +423,8 @@ def smart_commit(repo, args, config, interactive):
                 regenerating = True
                 continue
         output = None if args.json else partial(show_commit_output, silent=args.presentation.silent)
-        head, actual = ui.active_commit(args.activity, "Committing", repo, plan, proposed, output=output)
+        head, actual = ui.create_commit(args.activity, repo, plan, proposed, output=output,
+                                        status="Creating commit…" if not args.json and not args.presentation.silent else "")
         data.update(status="committed", commit=head, message=actual)
         report(args, data, ui.color(f"Commit confirmed: {head[:12]}", 32))
         args.presentation.remark("commit_success")

@@ -12,6 +12,7 @@ from .backends import backend
 from .config import config_path, effective, parse_config, settings
 from .git import SmartError
 from .screens import Screens
+from .terminal import external
 from .safety import contains_secret
 from .settings_registry import BACKEND_LABELS, SETTINGS, persistent, validate_setting
 
@@ -116,13 +117,14 @@ def configured_editor():
     return os.getenv("VISUAL") or os.getenv("EDITOR") or "vi"
 
 
-def edit(path, approved):
+def edit(path, approved, *, screens=None):
     before, identity = config_file.load(path)
     editor = configured_editor()
     draft_text = before if identity is not None else config_file.default_template()
     with config_file.temporary(path, draft_text, None) as draft:
-        result = subprocess.run(["sh", "-c", editor + ' "$@"', "git-smart-config", str(draft)],
-                                cwd=path.parent, check=False)
+        with external(screens=screens, restore_cursor=True):
+            result = subprocess.run(["sh", "-c", editor + ' "$@"', "git-smart-config", str(draft)],
+                                    cwd=path.parent, check=False)
         if result.returncode:
             raise SmartError("Configuration editor failed.")
         after, _ = config_file.load(draft)
@@ -190,8 +192,7 @@ def menu(path):
                 continue
             try:
                 if choice == "e":
-                    with screens.suspended():
-                        edit(path, False)
+                    edit(path, False, screens=screens)
                 elif choice.isascii() and choice.isdecimal() and len(choice) < 4 and 1 <= int(choice) <= len(keys):
                     key = keys[int(choice) - 1]
                     setting = SETTINGS[key]

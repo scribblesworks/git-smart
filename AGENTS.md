@@ -11,7 +11,7 @@
 - Keep installation and diagnostics free of AI inference and authentication flows. Add supported persistent settings to `settings_registry.py`.
 - Claude Code analysis must probe required restriction flags and verify an eligible personal login before passing context. Keep repository directories, enabled tools, hooks, and MCP servers out of the session.
 - Keep terminal input and rendering in `screens.py`. Restore input modes and disable mouse tracking before opening external pagers or editors.
-- Use the shared activity context manager around blocking operations. Close it before prompts, editors, pagers, and printed Git output. Change the title only when a save/restore capability is known.
+- Use the shared activity context manager around blocking operations. Suspend terminal rendering before native commits, remote Git calls, editors, and pagers. Close activity before application prompts and printed Git output. Change the title only when a save/restore capability is known.
 
 ## Safety
 

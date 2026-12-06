@@ -1,7 +1,6 @@
 """Preview and publish one branch with native non-forced Git push."""
 
 import re
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from .git import SmartError, decode, run_git
@@ -48,7 +47,7 @@ def destination(repo, remote, set_upstream):
 
 def advertised(repo, target):
     result = run_git(["ls-remote", "--refs", "--exit-code", "--", target.url, target.ref],
-                     cwd=repo.root, check=False)
+                     cwd=repo.root, check=False, interactive=True)
     if result.returncode == 2:
         return b""
     if result.returncode:
@@ -72,27 +71,23 @@ def outgoing(repo, base, head):
     return decode(repo.git("log", "--reverse", "--format=%H %s", *revisions, "--")).splitlines()
 
 
-def publish(repo, target, expected_base, head, set_upstream, *,
-            validation_context=nullcontext, push_context=nullcontext):
-    with validation_context():
-        if destination(repo, target.remote, set_upstream) != target or repo.revision("HEAD") != head:
-            raise SmartError("Publication target or local HEAD changed. Review the branch before pushing.")
-        if advertised(repo, target) != expected_base:
-            raise SmartError("Remote changed after publication review. Review the outgoing commits again.")
+def publish(repo, target, expected_base, head, set_upstream):
+    if destination(repo, target.remote, set_upstream) != target or repo.revision("HEAD") != head:
+        raise SmartError("Publication target or local HEAD changed. Review the branch before pushing.")
+    if advertised(repo, target) != expected_base:
+        raise SmartError("Remote changed after publication review. Review the outgoing commits again.")
     if not expected_base and not set_upstream:
         raise SmartError("Remote branch is missing. Use --set-upstream to authorize creation.")
-    with push_context():
-        result = run_git(
-            ["-c", f"remote.{target.remote}.mirror=false", "-c", "push.pushOption=",
-             "push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no",
-             "--", target.remote, f"{head.decode()}:{target.ref}"],
-            cwd=repo.root, check=False,
-        )
+    result = run_git(
+        ["-c", f"remote.{target.remote}.mirror=false", "-c", "push.pushOption=",
+         "push", "--porcelain", "--no-progress", "--no-force", "--no-follow-tags", "--recurse-submodules=no",
+         "--", target.remote, f"{head.decode()}:{target.ref}"],
+        cwd=repo.root, check=False, interactive=True,
+    )
     if result.returncode:
         raise SmartError("Git push failed or was rejected. Check the remote, authentication and pre-push hook.")
-    with validation_context():
-        if advertised(repo, target) != head:
-            raise SmartError("Git reported a successful push but the remote tip could not be verified.")
+    if advertised(repo, target) != head:
+        raise SmartError("Git reported a successful push but the remote tip could not be verified.")
     if set_upstream and not target.upstream:
         result = run_git(
             ["branch", "--set-upstream-to", target.label(),

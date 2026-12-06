@@ -4,8 +4,11 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .git import SmartError, decode
+from .terminal import interactive_stderr
 
 TYPES = "feat|fix|refactor|perf|docs|test|build|ci|chore|style|revert"
 HEADER = re.compile(rf"(?:{TYPES})(?:\([^()\s:]+\))?!?: \S.*")
@@ -92,15 +95,20 @@ def execute(repo, plan, proposed, *, output=None):
     proposed = validate_message(proposed)
     if CommitPlan.capture(repo, plan.amend) != plan:
         raise SmartError("Repository changed since analysis. Reanalyze.")
-    result = subprocess.run(
-        ["git", "commit", *(["--amend"] if plan.amend else []), "-F", "-"],
-        cwd=repo.root, env=dict(os.environ, GIT_INDEX_FILE=os.fspath(repo.index)),
-        input=proposed.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
+    # Git reads the message from a private file and keeps its normal stdin.
+    with TemporaryDirectory(prefix="git-smart-message-") as directory:
+        message = Path(directory) / "message"
+        message.write_text(proposed, encoding="utf-8")
+        result = subprocess.run(
+            ["git", "commit", *(["--amend"] if plan.amend else []), "-F", str(message)],
+            cwd=repo.root, env=dict(os.environ, GIT_INDEX_FILE=os.fspath(repo.index)),
+            stdout=subprocess.PIPE, stderr=interactive_stderr(),
+        )
     if output:
         output(result)
     if result.returncode:
-        raise SmartError(f"Git commit failed (exit {result.returncode}).")
+        raise SmartError(f"Git commit failed (exit {result.returncode}). Check signing and hooks. "
+                         "Terminal authentication may require a controlling TTY.")
     head = repo.revision("HEAD").decode()
     actual = decode(repo.git("log", "-1", "--format=%B")).strip() + "\n"
     return head, actual

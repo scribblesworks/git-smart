@@ -4,6 +4,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from .terminal import interactive_stderr
+
 
 class SmartError(Exception):
     """An error safe to display to the user."""
@@ -14,7 +16,7 @@ class SmartError(Exception):
         self.category = category
 
 
-def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True):
+def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True, interactive=False):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     if index is not None:
         env["GIT_INDEX_FILE"] = os.fspath(index)
@@ -25,7 +27,8 @@ def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True):
     pathspec_options = ["--literal-pathspecs"] if literal else []
     result = subprocess.run(
         ["git", *pathspec_options, *args], cwd=cwd, env=env,
-        input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        input=data, stdout=subprocess.PIPE,
+        stderr=interactive_stderr() if interactive else subprocess.PIPE,
     )
     if check and result.returncode:
         raise SmartError(f"Git {args[0]} failed (exit {result.returncode}).")

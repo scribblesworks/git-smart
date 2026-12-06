@@ -40,6 +40,8 @@ class Activity:
         self.elapsed = values.get("show_elapsed_time", True)
         self.clock, self.delay, self.interval = clock, delay, interval
         self.active = False
+        self._pause_depth = 0
+        self._animation = None
         encoding = (self.stream.encoding or "").lower().replace("-", "")
         unicode_ok = encoding == "utf8" and env.get("TERM") not in ("linux", "cons25")
         self.frames = BRAILLE if unicode_ok else "|/-" + chr(92)
@@ -70,15 +72,28 @@ class Activity:
             return False
 
     @contextmanager
+    def suspended(self):
+        self._pause_depth += 1
+        try:
+            if self._pause_depth == 1 and self._animation:
+                self._animation[1]()
+            yield
+        finally:
+            self._pause_depth -= 1
+            if self._pause_depth == 0 and self._animation:
+                self._animation[0]()
+
+    @contextmanager
     def run(self, label, *, detail="", title_detail=""):
         if self.active or not (self.inline or self.title):
             yield lambda text: None
             return
         label = "".join(char for char in label if char.isprintable())
         title_suffix = " | " + "".join(char for char in title_detail if char.isprintable()) if title_detail else ""
-        stopped = threading.Event()
         start = self.clock()
         state = ["".join(char for char in detail if char.isprintable())]
+        worker = None
+        stopped = None
         rendered = [False, False]
 
         def update(text):
@@ -104,16 +119,32 @@ class Activity:
                 index += 1
                 stopped.wait(self.interval)
 
-        self.active = True
-        worker = threading.Thread(target=animate, name="git-smart-activity", daemon=True)
-        try:
+        def start_animation():
+            nonlocal worker, stopped
+            stopped = threading.Event()
+            rendered[:] = [False, False]
+            worker = threading.Thread(target=animate, name="git-smart-activity", daemon=True)
             worker.start()
-            yield update
-        finally:
+
+        def stop_animation():
+            nonlocal worker
+            if worker is None:
+                return
             stopped.set()
             if worker.ident is not None:
                 worker.join()
-            self.active = False
+            worker = None
             cleanup = (CLEAR if rendered[0] else "") + (RESTORE_TITLE if rendered[1] else "")
             if cleanup:
                 self.write(cleanup)
+
+        self.active = True
+        self._animation = start_animation, stop_animation
+        try:
+            if not self._pause_depth:
+                start_animation()
+            yield update
+        finally:
+            self._animation = None
+            self.active = False
+            stop_animation()

@@ -24,6 +24,7 @@ response_format = "json_object"
 # reasoning_profiles = ["your-local-model=think:none,low,medium"]
 
 [backends.openai_compatible]
+# Use HTTPS for remote endpoints to protect analysis data and credentials in transit.
 base_url = "http://localhost:11434/v1"
 model = "configured-model"
 api_key_env = "GIT_SMART_API_KEY"

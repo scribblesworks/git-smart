@@ -397,7 +397,9 @@ def run(repo, args, config, interactive, analyze):
         missing = [item.path for item in findings if item.title.startswith("Missing ") and item.category == "docs"]
         # Apply mandatory trusted sensitive filename exclusions to every AI input.
         from .safety import sensitive_filename
-        evidence = {path: text for path, text in evidence.items() if not sensitive_filename(path, exclusions)}
+        safe_evidence = {path: text for path, text in evidence.items() if not sensitive_filename(path, exclusions)}
+        coverage["withheld"] += len(evidence) - len(safe_evidence)
+        evidence = safe_evidence
         unconfigured = backend in ("openai_compatible", "ollama") and not (
             provider_options.get("model") and provider_options.get("base_url"))
         if unconfigured:
@@ -469,6 +471,12 @@ def run(repo, args, config, interactive, analyze):
         out.blank()
         out.text(f"{ui.count_label(len(findings), 'finding')} · {ui.count_label(count, 'fix', 'fixes')} available")
         out.text(f"Tracked {coverage['tracked']} · Locally scanned {coverage['text']} · Sent to AI {coverage['ai_files']}")
+        out.text("AI context prioritizes sanitized documentation, manifests, and source files that fit the request budget.")
+        out.text("Withheld files were scanned locally and kept out of AI context. Excluded files were outside the local scan scope.")
+        if not draft:
+            out.text(f"Other locally scanned files not in AI results: "
+                     f"{coverage['text'] - coverage['withheld'] - coverage['ai_files']} "
+                     "(file type, budget, or AI unavailable or disabled).")
         omitted = ("large", "binary", "excluded", "special", "unavailable", "budget", "withheld")
         out.text(" · ".join(f"{key.capitalize()} {coverage[key]}" for key in omitted if coverage[key]))
         if history_coverage:

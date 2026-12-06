@@ -39,10 +39,10 @@ def parser(action):
         "debug": "show additional redacted diagnostics",
     }.items():
         options.add_argument(f"--{flag}", action="store_true", help=description)
-    if action != "batch":
+    if action in ("add", "commit"):
         options.add_argument("--yes", action="store_true",
                              help="execute the recommended action if there are no warnings")
-    options.add_argument("--backend", choices=BACKENDS)
+    options.add_argument("--backend", choices=(*BACKENDS, "none"))
     options.add_argument("--model")
     options.add_argument("--effort", choices=effort.VALUES, help="reasoning preference for the initial request")
     if action == "batch":
@@ -69,6 +69,9 @@ def parser(action):
                          help="authorize sending input flagged as sensitive")
     if action == "batch":
         batch_cli.add_options(options)
+    if action == "review":
+        from . import review_cli
+        review_cli.add_options(options)
     if action == "add":
         options.add_argument("--all", action="store_true", help="show all groups for selection")
         options.add_argument("--interactive", action="store_true", help="open unit selection before approval")
@@ -85,6 +88,8 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
             staged_paths=None, repair=False, repair_progress="", regenerating=False,
             batch_regeneration=False):
     name, options, limit, exclusions = config
+    if name == "disabled":
+        raise SmartError("AI is disabled. Use native git add or git commit, or git sr for deterministic review.")
     schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
     prompt = f"smart-{action}-repair.md" if repair else f"smart-{action}.md"
     instruction = (ROOT / "prompts" / prompt).read_text()
@@ -98,7 +103,7 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
     if args.allow_sensitive:
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
     subject = {"add": "working tree and index", "commit": "staged changes",
-               "batch": "working tree and preparing commit plan"}[action]
+               "batch": "working tree and preparing commit plan", "review": "sanitized repository evidence"}[action]
     if not repair and (not args.presentation.silent or args.verbose or args.debug):
         print(f"Analyzing {subject} ({name})…", file=sys.stderr, flush=True)
     if args.verbose or args.debug:
@@ -106,7 +111,7 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
               file=sys.stderr)
     if args.debug:
         print(f"Configured context limit: {limit} bytes.", file=sys.stderr)
-    operation = "repair" if repair else "regenerate" if regenerating else action
+    operation = "repair" if repair and action != "review" else "regenerate" if regenerating else action
     requested, explicit = reasoning(args.user_config, name, operation, args,
                                     batch_regeneration=batch_regeneration)
     provider = backend(name, {**options, "resolved_effort": requested})
@@ -123,7 +128,7 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
     while True:
         try:
             label = {"add": "Analyzing working tree", "commit": "Generating commit message",
-                     "batch": "Preparing commit plan"}[action]
+                     "batch": "Preparing commit plan", "review": "Evaluating repository evidence"}[action]
             if repair:
                 label = f"Repairing plan ({repair_progress})"
             details = f"Backend: {name}"
@@ -155,7 +160,7 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
                 validate(result, schema)
             return result
         except SmartError as exc:
-            if action == "batch" and isinstance(exc, SchemaError):
+            if action in ("batch", "review") and isinstance(exc, SchemaError):
                 raise
             if interactive:
                 print("AI request failed or the response was invalid.", file=sys.stderr)
@@ -485,6 +490,9 @@ def main(action):
         config = settings(action, args, user_config)
         with args.activity.run("Inspecting repository"):
             repo = Repo()
+        if action == "review":
+            from . import review_cli
+            return review_cli.run(repo, args, config, interactive, analyze)
         if action == "batch":
             args.warning_policy = warning_settings(user_config)
             args.file_list_limit = appearance["file_list_limit"]

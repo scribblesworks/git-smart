@@ -13,6 +13,7 @@ from .warning_policy import DEFAULTS, LEVELS
 BACKEND_LABELS = {
     "codex": "Codex CLI", "claude": "Claude Code CLI", "ollama": "Ollama",
     "openai_compatible": "OpenAI-compatible API / LiteLLM",
+    "disabled": "Disabled (deterministic operations only)",
 }
 BACKENDS = tuple(BACKEND_LABELS)
 
@@ -42,6 +43,8 @@ class Setting:
             raise SmartError(f"{self.label} requires a valid {self.kind.__name__}.") from exc
 
     def validate(self, value):
+        if value == "none" and "disabled" in self.choices:
+            value = "disabled"
         valid = type(value) is self.kind or (self.kind is float and type(value) is int)
         if valid and self.kind is str:
             valid = bool(value) and all(char.isprintable() for char in value)
@@ -64,6 +67,17 @@ def boolean(default, label, env="", flag="", authorization=""):
 
 
 SETTINGS = {
+    "review.profile": Setting(str, "general", "Review profile", ("general", "public-ready")),
+    "review.history": boolean(False, "Scan local history"),
+    "review.file_limit": Setting(int, 2000, "Local file budget", bounds=(1, 20000)),
+    "review.file_bytes": Setting(int, 65536, "Bytes per local file", bounds=(1024, 1048576)),
+    "review.history_limit": Setting(int, 100, "History commit budget", bounds=(1, 1000)),
+    "review.exclude": Setting(list, [], "Review path patterns"),
+    "review.privacy.exceptions": Setting(list, [], "Exact privacy exception fingerprints"),
+    "review.documentation.writing_standard": Setting(
+        str, "asd-ste100", "Writing standard", ("asd-ste100", "plain", "project")),
+    "review.documentation.writing_review": boolean(True, "Review writing style"),
+    "review.documentation.instructions_file": Setting(str, None, "Optional writing instructions file", sensitive=True),
     "ui.personality": Setting(str, "agent86", "Personality", MODES,
                              env="GIT_SMART_PERSONALITY", flag="personality"),
     "ui.personality_source": Setting(str, "hybrid", "Personality source", SOURCES,
@@ -128,24 +142,31 @@ for operation, key in effort.KEYS.items():
 SETTINGS["smart_commit.regenerate_reasoning_effort"] = Setting(
     str, "low", "Commit regeneration reasoning effort", effort.VALUES,
 )
-for name in BACKENDS:
+for name in (provider for provider in BACKENDS if provider != "disabled"):
     SETTINGS[f"backends.{name}.reasoning_effort"] = Setting(
         str, "medium" if name in ("codex", "claude") else "auto", "Backend reasoning effort", effort.VALUES,
     )
 for name in ("openai_compatible", "ollama"):
     SETTINGS[f"backends.{name}.reasoning_profiles"] = Setting(list, [], "Model reasoning profiles")
 
-for section in ("smart", "smart_add", "smart_commit"):
+for section in ("smart", "smart_add", "smart_commit", "review"):
     SETTINGS[f"{section}.backend"] = Setting(
-        str, None, "Command backend", BACKENDS, env="GIT_SMART_BACKEND", flag="backend",
+        str, "inherit" if section == "review" else None, "Command backend",
+        (*BACKENDS, "inherit") if section == "review" else BACKENDS, env="GIT_SMART_BACKEND", flag="backend",
         authorization="Changes where repository context may be sent.",
     )
     SETTINGS[f"{section}.model"] = Setting(str, None, "Command model", env="GIT_SMART_MODEL", flag="model")
-for name in BACKENDS:
+for name in (provider for provider in BACKENDS if provider != "disabled"):
     section = f"backends.{name}"
     SETTINGS[f"{section}.model"] = Setting(str, None, "Backend model")
     SETTINGS[f"{section}.timeout"] = Setting(float, 120, "Backend timeout", bounds=(0.001, 3600))
     SETTINGS[f"{section}.retries"] = Setting(int, 0, "Transport retries", bounds=(0, 5))
+
+
+PRIVACY_KEYS = ("names", "usernames", "hostnames", "paths", "ip_addresses", "email_addresses",
+                "domains", "repositories", "literals")
+for key in PRIVACY_KEYS:
+    SETTINGS[f"review.privacy.{key}"] = Setting(list, [], key.replace("_", " ").title(), sensitive=True)
 
 
 MISSING = object()

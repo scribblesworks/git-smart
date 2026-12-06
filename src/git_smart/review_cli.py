@@ -1,0 +1,620 @@
+"""Repository review, explicit remediation, and review checkpoints."""
+
+import json
+import os
+import re
+from dataclasses import asdict
+from pathlib import Path
+
+from . import review, review_changes, session, ui
+from .config import effective
+from .git import SmartError, decode
+from .settings_registry import BACKEND_LABELS, PRIVACY_KEYS, persistent
+from .screens import Screens
+
+REVIEW_FILE = "git-smart-review.json"
+STANDARDS = {"asd-ste100": "ASD-STE100 principles", "plain": "Plain technical English",
+             "project": "Existing project style"}
+
+
+def add_options(options):
+    for flag in ("privacy", "portability", "docs", "public-ready", "fix", "resume"):
+        options.add_argument("--" + flag, action="store_true")
+    options.add_argument("--history", action="store_true", default=None, help="scan bounded locally reachable history")
+    options.add_argument("--committed", action="store_true", help="review tracked HEAD blobs without offering application")
+    options.add_argument("--exclude", action="append", default=[], metavar="PATTERN", help="exclude a tracked path glob")
+    options.add_argument("--writing-standard", choices=tuple(STANDARDS))
+    options.add_argument("--no-writing-review", action="store_false", dest="writing_review", default=None)
+    options.add_argument("--session-status", action="store_true", help="validate the saved review without AI")
+    options.add_argument("--clear-session", action="store_true", help="remove the saved review for this worktree")
+
+
+def saved_schema(value):
+    return (isinstance(value, dict) and value.get("version") == 1
+            and isinstance(value.get("findings"), list) and isinstance(value.get("approved"), list)
+            and isinstance(value.get("scope"), dict) and isinstance(value.get("fingerprint"), str))
+
+
+def privacy_settings(config):
+    return tuple(sorted({item for key in PRIVACY_KEYS for item in persistent(config, f"review.privacy.{key}")[0]
+                         if 2 <= len(item) <= 512}))
+
+
+def settings(args):
+    config = args.user_config
+    focused = [category for category in ("privacy", "portability", "docs") if getattr(args, category)]
+    profile = "public-ready" if args.public_ready else "focused" if focused else effective(config, "review.profile")[0]
+    categories = sorted(review.CATEGORIES.get(profile, set()) | set(focused))
+    return {
+        "profile": profile, "categories": categories, "committed": args.committed,
+        "excluded": sorted(set(persistent(config, "review.exclude")[0]) | set(args.exclude)),
+        "history": effective(config, "review.history", args.history)[0],
+        "writing_review": effective(config, "review.documentation.writing_review", args.writing_review)[0],
+        "standard": effective(config, "review.documentation.writing_standard", args.writing_standard)[0],
+        "maximum": persistent(config, "review.file_limit")[0], "file_bytes": persistent(config, "review.file_bytes")[0],
+        "history_limit": persistent(config, "review.history_limit")[0],
+    }
+
+
+def private(text, identifiers):
+    return any(next(review.signals(line, identifiers), None) is not None for line in text.splitlines())
+
+
+def redacted_diff(value, identifiers):
+    """Mask identifiers in the display copy before a configured pager sees it."""
+    for expression in (review.SECRET, review.HOME, review.EMAIL, review.INTERNAL, review.PRIVATE_URL):
+        value = expression.sub("[withheld]", value)
+    for identifier in sorted(identifiers, key=len, reverse=True):
+        value = re.sub(re.escape(identifier), "[withheld]", value, flags=re.I)
+    return value
+
+
+def instructions(config, identifiers):
+    configured = persistent(config, "review.documentation.instructions_file")[0]
+    if not configured:
+        return ""
+    path = Path(configured).expanduser()
+    if not path.is_absolute():
+        raise SmartError("Writing instructions must use a trusted absolute local path.")
+    try:
+        text, _ = review.working_file(path.parent, path.name, 4096)
+    except OSError as exc:
+        raise SmartError("Could not read the configured writing instructions safely.") from exc
+    if text is None or private(text, identifiers):
+        raise SmartError("Writing instructions were withheld because of their format, size or sensitive content.")
+    return text
+
+
+def documentation_stub(repo, target, evidence):
+    """Build a conservative useful document from verified tracked manifests."""
+    project = repo.root.name
+    names = sorted(evidence)
+    if not names:
+        return ""
+    verified = []
+    pytest = False
+    package = evidence.get("package.json")
+    if package:
+        try:
+            data = json.loads(package)
+            if isinstance(data.get("name"), str):
+                project = data["name"]
+            scripts = data.get("scripts", {})
+            if isinstance(scripts, dict):
+                if "test" in scripts:
+                    verified.append("Run the test script with `npm test`.")
+                if "build" in scripts:
+                    verified.append("Run the build script with `npm run build`.")
+                if "start" in scripts:
+                    verified.append("Start the project with `npm start`.")
+        except (ValueError, AttributeError):
+            pass
+    if "pyproject.toml" in evidence:
+        import tomllib
+        try:
+            data = tomllib.loads(evidence["pyproject.toml"])
+            info = data.get("project", {})
+            project = info.get("name", project)
+            if "requires-python" in info:
+                verified.append("Use a Python version that meets `" + info["requires-python"] + "`.")
+            for name, entry in list(info.get("scripts", {}).items())[:8]:
+                verified.append(f"The package defines the `{name}` command in `pyproject.toml`.")
+            pytest = "pytest" in data.get("tool", {})
+        except (ValueError, AttributeError, TypeError):
+            pass
+    if pytest:
+        verified.append("The test runner configuration is in `pyproject.toml`.")
+    if "Cargo.toml" in evidence:
+        verified += ["Install the Rust toolchain required by `Cargo.toml`.",
+                     "Build with `cargo build`. Run tests with `cargo test`."]
+    if "go.mod" in evidence:
+        verified += ["Use the Go version specified in `go.mod`.", "Run package tests with `go test ./...`."]
+    if not isinstance(project, str):
+        project = "Project"
+    if target == "README.md":
+        intro = f"# {project}\n\n"
+        headings = ("Project files", "Build and verification")
+    else:
+        intro = "# Repository guidance\n\nUse the tracked manifests and source files as evidence for changes.\n\n"
+        headings = ("Repository layout", "Development and verification")
+    lines = [intro, f"## {headings[0]}\n\n", *[f"- `{path}`\n" for path in names[:12]]]
+    if verified:
+        lines += [f"\n## {headings[1]}\n\n", *[f"- {line}\n" for line in verified]]
+    return "".join(lines)
+
+
+def build_context(evidence, missing, scope, limit, custom):
+    context = {"staged_diff": "", "scope": scope["categories"], "writing_standard": scope["standard"],
+               "writing_review": scope["writing_review"], "writing_instructions": custom,
+               "files": [], "missing_documents": []}
+    catalog = {}
+    paths = sorted(evidence, key=lambda name: (name.casefold() not in review.EVIDENCE_NAMES, "/" in name, name))
+    for index, path in enumerate(paths, 1):
+        text = evidence[path]
+        if len(text) > 12000:
+            continue
+        ref = f"F{index:04}"
+        item = {"id": ref, "path": path, "content": text}
+        if len(json.dumps(context | {"files": [*context["files"], item]}).encode()) > limit - 1500:
+            continue
+        context["files"].append(item)
+        catalog[ref] = (path, text)
+    if context["files"]:
+        for index, path in enumerate(missing, 1):
+            ref = f"NEW{index}"
+            context["missing_documents"].append({"id": ref, "path": path})
+            catalog[ref] = (path, None)
+    return context, catalog
+
+
+def proposed(response, catalog, identifiers, scope):
+    accepted = []
+    for item in response["findings"]:
+        if item["writing_only"] and not scope["writing_review"]:
+            continue
+        if item["category"] not in scope["categories"] or (
+                item["file"] and item["file"] not in catalog):
+            raise SmartError("AI review returned a finding outside the supplied scope.")
+        fields = (item["title"], item["explanation"], item["action"])
+        if not all(field.strip() for field in fields[:2]) or any(private(field, identifiers) for field in fields):
+            raise SmartError("AI review returned unsafe or incomplete finding text.")
+        edits = []
+        used = set()
+        for entry in item["edits"]:
+            target = catalog.get(entry["file"])
+            if not target or entry["file"] in used:
+                raise SmartError("AI review returned an unknown or repeated edit target.")
+            used.add(entry["file"])
+            path, old = target
+            if not review_changes.supports(path) or private(entry["new"], identifiers):
+                raise SmartError("AI review returned a protected path or sensitive edit.")
+            if old is None:
+                if entry["old"] or path not in ("README.md", "AGENTS.md"):
+                    raise SmartError("AI review returned an unsupported file creation.")
+                new = entry["new"]
+            else:
+                if not entry["old"] or old.count(entry["old"]) != 1:
+                    raise SmartError("An AI edit does not uniquely match the reviewed file.")
+                new = old.replace(entry["old"], entry["new"], 1)
+            if not new.strip() or new == old or len(new.encode()) > scope["file_bytes"]:
+                raise SmartError("AI review returned an empty, unchanged or oversized edit.")
+            if path.endswith(".toml"):
+                import tomllib
+                try:
+                    tomllib.loads(new)
+                except ValueError as exc:
+                    raise SmartError("AI review returned invalid TOML.") from exc
+            edits.append(review.Edit(path, old, new))
+        path = catalog[item["file"]][0] if item["file"] else ""
+        accepted.append(review.Finding(item["category"], item["severity"], *fields[:2], path,
+                                       source="AI-assisted review", action=fields[2], edits=edits))
+    return accepted
+
+
+def observation(repo, texts, scope):
+    return session.digest([repo.revision("HEAD").hex(), repo.git("ls-files", "--stage", "-z").hex(), scope,
+                           {path: session.checksum(text.encode()) for path, text in texts.items()}])
+
+
+def saved_findings(findings, identifiers):
+    rows = []
+    for finding in findings:
+        row = asdict(finding)
+        row["id"] = finding.id
+        row["edits"] = [{"path": edit.path, "before_hash": session.checksum(
+            None if edit.before is None else edit.before.encode()), "after": edit.after}
+            for edit in finding.edits]
+        if any(private(edit.after, identifiers) for edit in finding.edits):
+            raise SmartError("A proposed replacement includes private content and cannot be saved.")
+        rows.append(row)
+    return rows
+
+
+def restore(repo, record, texts, fingerprint, limit):
+    interrupted = set(record.get("applying", []))
+    if fingerprint != record["fingerprint"] and not interrupted:
+        raise SmartError("Repository review changed. Clear the saved review and start again.")
+    findings = []
+    approvals = set(record["approved"])
+    for row in record["findings"]:
+        fields = dict(row)
+        key = fields.pop("id")
+        edits = []
+        matches = []
+        for edit in fields.pop("edits"):
+            path = edit["path"]
+            if not review_changes.supports(path):
+                raise SmartError("A saved edit targets a protected path.")
+            before = texts.get(path)
+            try:
+                current, _ = review.working_file(repo.root, path, limit)
+            except FileNotFoundError:
+                current = None
+            except OSError as exc:
+                raise SmartError("A saved target cannot be read safely.") from exc
+            original = session.checksum(None if current is None else current.encode()) == edit["before_hash"]
+            if fields["state"] in ("applied", "resolved") or key in interrupted:
+                matches.append(current == edit["after"])
+                if current == edit["after"]:
+                    continue
+            if not original:
+                raise SmartError("A proposed target changed. Review the working tree before resuming.")
+            edits.append(review.Edit(path, before, edit["after"]))
+        if key in interrupted and any(matches):
+            fields["state"] = "applied" if all(matches) else "partially applied"
+            approvals.discard(key)
+        finding = review.Finding(**fields, edits=edits)
+        if fields["state"] not in ("applied", "resolved", "partially applied") and finding.id != key:
+            raise SmartError("Saved finding content differs from the approved review.")
+        findings.append(finding)
+    if interrupted and fingerprint != record["fingerprint"]:
+        # An interrupted write must never carry approvals into changed content.
+        approvals.clear()
+        for finding in findings:
+            if finding.state not in ("applied", "resolved", "partially applied"):
+                finding.edits.clear()
+        if not any(item.state in ("applied", "resolved", "partially applied") for item in findings):
+            raise SmartError("Interrupted remediation cannot be matched to the current repository.")
+    return findings, approvals
+
+
+def add_exception(finding, global_scope=False):
+    from . import config_file
+    from .config import config_path
+
+    path = config_path()
+    contents, identity = config_file.load(path)
+    values = persistent(config_file.validate(contents), "review.privacy.exceptions")[0]
+    key = finding.global_exception if global_scope else finding.exception
+    if key not in values:
+        updated = config_file.update(contents, "review.privacy.exceptions", [*values, key])
+        config_file.save(path, contents, identity, updated, create=True)
+    finding.state = "accepted exception"
+
+
+def render_finding(out, finding, number, approved):
+    status = ("blocked" if finding.severity == "BLOCKING" else "approved" if approved
+              else "review" if finding.severity == "REVIEW_REQUIRED" else "")
+    out.group_heading(number, finding.title, status=status)
+    out.warning(finding.severity, finding.explanation, indent="    ", approved=approved)
+    if finding.path:
+        suffix = f":{finding.line}" if finding.line else ""
+        out.text(ui.filename(finding.path) + suffix, prefix="    ", role="file")
+    if finding.commit:
+        out.text(f"Commit {finding.commit}", prefix="    ", role="file")
+    out.text(finding.source, prefix="    ", role="file")
+    if finding.action:
+        out.text(finding.action, prefix="    ")
+    if finding.state != "outstanding":
+        out.text(finding.state.capitalize() + ".", prefix="    ",
+                 role="success" if finding.state in ("applied", "resolved") else "file")
+    elif finding.edits:
+        out.text("Proposed fix available.", prefix="    ")
+
+
+def run(repo, args, config, interactive, analyze):
+    store = session.Store(repo, REVIEW_FILE, validator=saved_schema)
+    if args.clear_session:
+        removed = store.clear()
+        message = "Saved repository review cleared." if removed else "No saved repository review for this worktree."
+        print(json.dumps({"cleared": removed}) if args.json else message)
+        return 0
+    if args.fix and not interactive and not args.dry_run:
+        raise SmartError("Applying review fixes requires an interactive terminal. Use git sr --dry-run to inspect.")
+    resume = args.resume or args.session_status
+    draft = store.read_checked() if resume else None
+    if resume and draft is None:
+        if args.session_status:
+            print(json.dumps({"status": "empty"}) if args.json else "No saved repository review for this worktree.")
+            return 0
+        raise SmartError("No saved repository review for this worktree.")
+    scope = settings(args)
+    if draft:
+        # Generation controls can change without invalidating saved proposals.
+        if any((args.privacy, args.portability, args.docs, args.public_ready, args.committed,
+                args.exclude, args.history, args.writing_standard, args.writing_review is not None)):
+            raise SmartError("Resume uses saved review scope. Start a new review to change scope.")
+        scope = draft["scope"]
+    identifiers = privacy_settings(args.user_config)
+    exceptions = persistent(args.user_config, "review.privacy.exceptions")[0]
+    identity = session.digest(decode(repo.git("rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    refs = repo.git("for-each-ref", "--format=%(refname) %(objectname)") if scope["history"] else b""
+    profile_hash = session.digest([identifiers, scope, refs.hex()])
+    revision = decode(repo.revision("HEAD")) if scope["committed"] else None
+    if scope["committed"] and not revision:
+        raise SmartError("There is no committed tree to review.")
+    backend, provider_options, limit, exclusions = config
+    if args.allow_sensitive:
+        raise SmartError("Repository review always withholds sensitive content.")
+    with args.activity.run("Scanning tracked repository files", detail="Local analysis"):
+        findings, texts, evidence, coverage = review.scan(
+            repo, revision=revision, categories=scope["categories"], identifiers=identifiers,
+            exceptions=exceptions, excludes=scope["excluded"], maximum=scope["maximum"],
+            file_bytes=scope["file_bytes"], identity=identity)
+    fingerprint = observation(repo, texts, profile_hash)
+    history_coverage = None
+    approved = set()
+    note = "Deterministic checks only. Semantic review and AI-generated fixes skipped."
+    if draft:
+        if draft.get("profile_hash") != profile_hash:
+            raise SmartError("The privacy profile or review scope changed. Start a fresh review.")
+        findings, approved = restore(repo, draft, texts, fingerprint, scope["file_bytes"])
+        history_coverage = draft.get("history")
+        coverage["ai_files"] = draft.get("ai_files", 0)
+        note = "Saved results. No new AI request was made."
+    else:
+        if scope["history"]:
+            with args.activity.run("Scanning locally reachable history", detail="Local analysis"):
+                historical, history_coverage = review.history(
+                    repo, scope["categories"], identifiers, scope["history_limit"], scope["maximum"],
+                    scope["file_bytes"], scope["excluded"], identity)
+            findings.extend(historical)
+        missing = [item.path for item in findings if item.title.startswith("Missing ") and item.category == "docs"]
+        # Apply mandatory trusted sensitive filename exclusions to every AI input.
+        from .safety import sensitive_filename
+        evidence = {path: text for path, text in evidence.items() if not sensitive_filename(path, exclusions)}
+        unconfigured = backend in ("openai_compatible", "ollama") and not (
+            provider_options.get("model") and provider_options.get("base_url"))
+        if unconfigured:
+            note = f"Backend unconfigured ({backend}). Set the endpoint and model to use AI review."
+        elif backend != "disabled":
+            try:
+                custom = instructions(args.user_config, identifiers)
+                context, catalog = build_context(evidence, missing, scope, limit, custom)
+                if catalog:
+                    for attempt in (False, True):
+                        try:
+                            response = analyze("review", args, config, context, [], False,
+                                               staged_paths=[], repair=attempt, repair_progress="1/1")
+                            fixes = proposed(response, catalog, identifiers, scope)
+                            coverage["ai_files"] = len(context["files"])
+                            note = "AI-assisted review used the supplied files only."
+                            generated = {edit.path for finding in fixes for edit in finding.edits if edit.before is None}
+                            findings = [finding for finding in findings
+                                        if not (finding.title.startswith("Missing ") and finding.path in generated)]
+                            findings.extend(fixes)
+                            break
+                        except SmartError as exc:
+                            if attempt or exc.code not in ("invalid-field-value",
+                                                           "missing-required-field", "unexpected-field", "repository-state"):
+                                raise
+                    # Requests rejected by a backend are not retried here unless
+                    # the backend returned a structured validation failure.
+                else:
+                    note = "No sanitized evidence fit the AI review budget."
+            except SmartError:
+                note = f"AI review unavailable or rejected ({backend}). Local findings are available."
+        for finding in findings:
+            if (finding.category == "docs" and finding.title.startswith("Missing ")
+                    and not finding.edits and evidence):
+                stub = documentation_stub(repo, finding.path, evidence)
+                if stub and not private(stub, identifiers):
+                    finding.edits = [review.Edit(finding.path, None, stub)]
+                    finding.action = "Create an evidence-based starter document."
+    for finding in findings:
+        if revision or any(private(edit.after, identifiers) or not review_changes.supports(edit.path)
+                           for edit in finding.edits):
+            finding.edits.clear()
+    if args.json:
+        rows = [{"id": finding.id, **asdict(finding)} for finding in findings]
+        for row in rows:
+            row["path"] = "[withheld]" if private(row["path"], identifiers) else row["path"]
+            for edit in row["edits"]:
+                # The raw baseline may contain a private path.
+                edit.pop("before")
+                if private(edit["path"], identifiers):
+                    edit["path"] = "[withheld]"
+                if private(edit["after"], identifiers):
+                    edit["after"] = "[withheld]"
+        print(json.dumps({"scope": scope, "backend": backend, "note": note, "coverage": coverage,
+                          "history": history_coverage, "findings": rows, "ai_usage": args.ai_usage}))
+        return 0
+
+    tree = "Dirty" if repo.git("-c", "core.fsmonitor=false", "status", "--porcelain", "-z", local_objects=True) else "Clean"
+
+    def header(out):
+        out.heading("Repository review")
+        out.text(f"Profile: {scope['profile']} · Scope: {'committed HEAD' if revision else 'current tracked working-tree files'}")
+        out.text(f"Working tree: {tree}")
+        out.text(f"Backend: {BACKEND_LABELS[backend]} · Writing standard: {STANDARDS[scope['standard']]}")
+        out.text(note)
+        out.text("Formal writing compliance: not evaluated.")
+        count = sum(finding.edits != [] and finding.state == "outstanding" for finding in findings)
+        out.blank()
+        out.text(f"{ui.count_label(len(findings), 'finding')} · {ui.count_label(count, 'fix', 'fixes')} available")
+        out.text(f"Tracked {coverage['tracked']} · Locally scanned {coverage['text']} · Sent to AI {coverage['ai_files']}")
+        omitted = ("large", "binary", "excluded", "special", "unavailable", "budget", "withheld")
+        out.text(" · ".join(f"{key.capitalize()} {coverage[key]}" for key in omitted if coverage[key]))
+        if history_coverage:
+            out.text(f"History: {history_coverage['commits']} local commits · "
+                     f"{history_coverage['path_blobs']} path/blob pairs"
+                     + (" · shallow clone" if history_coverage["shallow"] else "")
+                     + (" · budget reached" if history_coverage["limited"] else "")
+                     + (f" · {history_coverage.get('unavailable', 0)} unavailable blobs"
+                        if history_coverage.get("unavailable") else ""))
+        else:
+            out.text("History was not reviewed.")
+        out.text("Findings reflect the scanned evidence. Review coverage does not certify publication readiness.", role="file")
+
+    def persist(applying=()):
+        nonlocal draft
+        record = {"version": 1, "scope": scope, "fingerprint": fingerprint, "profile_hash": profile_hash,
+                  "findings": saved_findings(findings, identifiers), "approved": sorted(approved),
+                  "history": history_coverage, "ai_files": coverage["ai_files"], "applying": list(applying)}
+        store.save(record, draft)
+        draft = record
+
+    def title_diff(finding, screen):
+        ui.review_diff(screen, repo, redacted_diff(review_changes.diff(finding.edits), identifiers), "Proposed remediation · " + finding.title)
+
+    if args.session_status:
+        header(ui.Display())
+        print(f"Saved review validated · {len(approved)} approved")
+        return 0
+    if not interactive or args.dry_run:
+        header(ui.Display())
+        out = ui.Display()
+        for number, finding in enumerate(findings, 1):
+            out.group_gap(number - 1)
+            render_finding(out, finding, number, finding.id in approved)
+        return 0
+    notice = ""
+    with Screens(args.navigation_style, diff=args.diff_preferences) as screen:
+        while True:
+            def overview(out):
+                header(out)
+                for number, finding in enumerate(findings, 1):
+                    out.group_gap(number - 1)
+                    render_finding(out, finding, number, finding.id in approved)
+                if notice:
+                    out.text(notice)
+                out.text("Enter a finding number to inspect or approve its fix.")
+                actions = [("V", "Save and exit"), ("Q", "Cancel")]
+                if approved:
+                    actions.insert(0, ("A", "Review and apply approved fixes"))
+                out.actions(actions)
+
+            answer = screen.ask(overview, "Selection [Q]: ", "q", key="repository-review").lower()
+            notice = ""
+            if answer == "q":
+                return 130
+            if answer == "v":
+                try:
+                    persist()
+                    break
+                except (SmartError, OSError) as exc:
+                    notice = str(exc) if isinstance(exc, SmartError) else "Could not write the private review file."
+                    continue
+            if answer == "a" and approved:
+                selected = [finding for finding in findings if finding.id in approved and finding.state == "outstanding"]
+                edits = [edit for finding in selected for edit in finding.edits]
+                if len({edit.path for edit in edits}) != len(edits):
+                    notice = "Approved fixes overlap on a file. Skip one fix or apply them separately."
+                    continue
+                def confirm(out):
+                    out.heading("Apply approved fixes")
+                    for finding in selected:
+                        out.text(finding.title, prefix="  ")
+                    out.actions((("D", "Inspect combined diff"), ("Y", "Apply to working tree"), ("B", "Return")))
+                while True:
+                    consent = screen.ask(confirm, "Selection [B]: ", "b", key="apply-review").lower()
+                    if consent == "d":
+                        ui.review_diff(screen, repo, redacted_diff(review_changes.diff(edits), identifiers),
+                                       "Combined proposed remediation")
+                    else:
+                        break
+                if consent != "y":
+                    continue
+                with screen.suspended(), store.locked():
+                    if observation(repo, texts, profile_hash) != fingerprint:
+                        raise SmartError("HEAD or the index changed after review. Start a fresh review.")
+                    persist(finding.id for finding in selected)
+                    with args.activity.run("Validating and applying approved fixes", detail="Local validation"):
+                        review_changes.apply(repo, edits, scope["file_bytes"])
+                    for finding in selected:
+                        finding.state = "resolved" if (
+                            finding.title.startswith("Missing ") or finding.title == "No root ignore file"
+                            or (finding.title == "Personal home path" and all(not review.HOME.search(edit.after)
+                                                                              for edit in finding.edits))
+                        ) else "applied"
+                        approved.discard(finding.id)
+                        finding.edits.clear()
+                    # Rescan tracked content for the saved checkpoint. Created
+                    # files remain untracked and native Git retains the index.
+                    refreshed = {}
+                    for path in texts:
+                        try:
+                            value, _ = review.working_file(repo.root, path, scope["file_bytes"])
+                            if value is not None:
+                                refreshed[path] = value
+                        except OSError:
+                            continue
+                    texts = refreshed
+                    fingerprint = observation(repo, texts, profile_hash)
+                    persist()
+                    print(f"Applied and verified {ui.count_label(len(edits), 'worktree edit')}. Review semantic outcomes locally.")
+                def finish(out):
+                    out.heading("Repository fixes applied")
+                    out.text("The index was preserved. Verified file content matches the approved fixes.")
+                    out.actions((("C", "Open Git Smart commit planning"), ("B", "Return to findings")))
+                if screen.ask(finish, "Selection [B]: ", "b", key="review-finish").lower() == "c":
+                    with screen.suspended():
+                        print("Opening Git Smart commit planning.", flush=True)
+                        launcher = Path(__file__).resolve().parents[2] / "bin/git-smart-batch"
+                        os.execv(launcher, [str(launcher), "--interactive", "--no-push"])
+                continue
+            if not answer.isdecimal() or len(answer) > 6 or not 1 <= int(answer) <= len(findings):
+                notice = "Choose a finding number or an available action."
+                continue
+            index = int(answer) - 1
+            finding = findings[index]
+            while True:
+                def details(out):
+                    out.heading("Finding details")
+                    render_finding(out, finding, index + 1, finding.id in approved)
+                    actions = [("B", "Return to findings")]
+                    if finding.edits and finding.state == "outstanding":
+                        actions[:0] = [("D", "Inspect proposed diff"), ("A", "Approve fix"),
+                                       ("E", "Edit proposed fix"), ("S", "Skip finding")]
+                    elif finding.state == "skipped":
+                        actions.insert(0, ("S", "Restore finding"))
+                    if finding.exception and finding.state == "outstanding":
+                        actions.insert(-1, ("X", "Create repository privacy exception"))
+                        actions.insert(-1, ("G", "Create global exact-occurrence exception"))
+                    out.actions(actions)
+                action = screen.ask(details, "Selection [B]: ", "b", key=("finding", index)).lower()
+                if action in ("b", "q"):
+                    break
+                if action == "d" and finding.edits:
+                    title_diff(finding, screen)
+                if action == "a" and finding.edits and finding.state == "outstanding":
+                    approved.add(finding.id)
+                if action == "e" and finding.edits and finding.state == "outstanding":
+                    updated = []
+                    for edit in finding.edits:
+                        replacement = ui.edit(repo, edit.after, screens=screen)
+                        if (not replacement.strip() or replacement == edit.before or private(replacement, identifiers)
+                                or len(replacement.encode()) > scope["file_bytes"]):
+                            raise SmartError("Edited replacement is empty, sensitive, oversized, or identical to the original.")
+                        if edit.path.endswith(".toml"):
+                            import tomllib
+                            try:
+                                tomllib.loads(replacement)
+                            except ValueError as exc:
+                                raise SmartError("The edited replacement is not valid TOML.") from exc
+                        updated.append(review.Edit(edit.path, edit.before, replacement))
+                    approved.discard(finding.id)
+                    finding.edits = updated
+                if action == "s":
+                    approved.discard(finding.id)
+                    finding.state = "outstanding" if finding.state == "skipped" else "skipped"
+                if action in ("x", "g") and finding.exception and finding.state == "outstanding":
+                    def exception_view(out):
+                        out.heading("Save a global exception for this exact occurrence?" if action == "g"
+                                    else "Save an exception for this exact repository occurrence?")
+                        out.text("Credential findings and transmission safeguards remain active.")
+                    if screen.ask(exception_view, "Save exception? [y/N]: ", "n").lower() == "y":
+                        add_exception(finding, global_scope=action == "g")
+                        approved.discard(finding.id)
+    print("Repository review saved in worktree metadata.")
+    return 0

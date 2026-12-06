@@ -1,0 +1,84 @@
+{
+  "type": "object",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "privacy",
+              "portability",
+              "docs",
+              "hygiene",
+              "publication"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "ADVISORY",
+              "REVIEW_REQUIRED",
+              "INFO"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "old": {
+                  "type": "string"
+                },
+                "new": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "old",
+                "new"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "writing_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category",
+          "severity",
+          "title",
+          "explanation",
+          "action",
+          "file",
+          "edits",
+          "writing_only"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "findings"
+  ],
+  "additionalProperties": false
+}

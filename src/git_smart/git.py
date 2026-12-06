@@ -16,8 +16,10 @@ class SmartError(Exception):
         self.category = category
 
 
-def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True, interactive=False):
+def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True, interactive=False, local_objects=False):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    if local_objects:
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     if index is not None:
         env["GIT_INDEX_FILE"] = os.fspath(index)
     if not literal:

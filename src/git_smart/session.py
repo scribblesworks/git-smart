@@ -54,11 +54,12 @@ def changed(saved, current):
 
 
 class Store:
-    def __init__(self, repo, name=NAME):
+    def __init__(self, repo, name=NAME, *, validator=None):
         directory = Path(decode(repo.git("rev-parse", "--absolute-git-dir")).removesuffix("\n")).resolve()
         self.path = directory / name
         self.identity = (str(repo.root.resolve()), str(repo.index.resolve()))
         self._held = False
+        self.validator = validator
 
     @contextmanager
     def locked(self):
@@ -95,6 +96,10 @@ class Store:
             if len(blob) > LIMIT:
                 raise ValueError
             record = json.loads(blob)
+            if self.validator is not None:
+                if not self.validator(record) or contains_secret(record):
+                    raise ValueError
+                return record
             if (not isinstance(record, dict) or record.get("version") != VERSION
                     or not isinstance(record.get("excluded"), list)
                     or any(not isinstance(path, str) for path in record["excluded"])
@@ -171,7 +176,8 @@ class Store:
     def clear(self):
         with self.locked():
             removed = False
-            for path in (self.path, self.path.with_name(CACHE)):
+            paths = (self.path, self.path.with_name(CACHE)) if self.path.name == NAME else (self.path,)
+            for path in paths:
                 try:
                     path.unlink()
                     removed = True

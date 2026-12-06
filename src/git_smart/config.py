@@ -48,9 +48,9 @@ def ui_settings(args, config):
 
 
 def settings(action, args, config):
-    section = "smart" if action == "batch" else f"smart_{action}"
+    section = "smart" if action == "batch" else "review" if action == "review" else f"smart_{action}"
     name = effective(config, f"{section}.backend", args.backend)[0]
-    if name is None:
+    if name in (None, "inherit"):
         name = persistent(config, "general.backend")[0]
     options = {}
     prefix = f"backends.{name}."
@@ -79,6 +79,8 @@ def warning_settings(config):
 
 def reasoning(config, backend, operation, args, *, batch_regeneration=False):
     """Resolve a preference without consulting the selected provider."""
+    if backend == "disabled":
+        return "none", False
     key = effort.KEYS[operation]
     if operation == "regenerate" and not batch_regeneration:
         key = "smart_commit.regenerate_reasoning_effort"

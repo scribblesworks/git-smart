@@ -18,6 +18,7 @@ from .settings_registry import BACKEND_LABELS, SETTINGS, persistent, validate_se
 
 MENU = {
     "appearance": ("ui.",),
+    "repository review": ("review.",),
     "backend": ("general.", "backends.", "smart.backend", "smart.model", "smart_add.", "smart_commit.", "smart.reasoning_effort",
                 "smart.repair_reasoning_effort", "smart.regenerate_reasoning_effort"),
     "automatic execution": ("smart.mode", "smart.max_commits", "smart.plan_repair_attempts"),
@@ -147,14 +148,14 @@ def reasoning_choices(config, key):
     if not key.endswith("reasoning_effort"):
         return SETTINGS[key].choices
     section = key.split(".")[0]
-    operation = {"smart_add": "add", "smart_commit": "commit"}.get(section, "batch")
+    operation = {"smart_add": "add", "smart_commit": "commit", "review": "review"}.get(section, "batch")
     cli = SimpleNamespace(backend=key.split(".")[1] if section == "backends" else None, model=None)
     name, options, _, _ = settings(operation, cli, config)
     if section == "backends":
         options["model"] = persistent(config, f"backends.{name}.model")[0]
-    capability = backend(name, options).reasoning("auto")
+    capability = backend(name, options).reasoning("auto") if name != "disabled" else None
     choices = SETTINGS[key].choices
-    if capability.supported is not None:
+    if capability is not None and capability.supported is not None:
         return tuple(value for value in choices if value in (*capability.supported, "auto", "inherit"))
     return choices
 
@@ -177,7 +178,7 @@ def menu(path):
                     override = f" ({item['source']} overrides)" if item["source"] != item["persistent_source"] else ""
                     out.text(f"{setting.label} = {formatted(item['persistent_value'])}{override}",
                              prefix=f"[{number}] ")
-                out.actions((("U", "Appearance"), ("B", "Backend"), ("A", "Automatic execution"),
+                out.actions((("U", "Appearance"), ("B", "Backend"), ("R", "Repository review"), ("A", "Automatic execution"),
                              ("P", "Publication"), ("W", "Warning policy"), ("E", "Edit file"),
                              ("Q", "Exit")))
                 if notice:
@@ -203,7 +204,7 @@ def menu(path):
                         choices = reasoning_choices(config, key)
                         reasoning = key.endswith("reasoning_effort")
                         backend_choice = key.endswith(".backend")
-                        numbered = reasoning or backend_choice or key.startswith("ui.diff.")
+                        numbered = reasoning or backend_choice or key.startswith(("ui.diff.", "review.")) and bool(choices)
                         def setting_view(out):
                             out.heading(setting.label)
                             out.text(f"Current saved value: {formatted(inspection(config, key)['persistent_value'])}")
@@ -226,7 +227,7 @@ def menu(path):
                 notice = str(exc)
 
 
-MENU_KEYS = dict(u="appearance", b="backend", a="automatic execution", p="publication", w="warning policy")
+MENU_KEYS = dict(r="repository review", u="appearance", b="backend", a="automatic execution", p="publication", w="warning policy")
 
 
 def main(argv):

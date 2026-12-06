@@ -1,0 +1,181 @@
+import json
+
+import test_git_smart
+from git_smart import review, review_changes
+from git_smart.git import Repo, SmartError
+
+
+class ReviewTest(test_git_smart.GitFixture):
+    def prepare(self):
+        self.seed({
+            "package.json": '{"name":"fixture-service","scripts":{"test":"node test.js"}}\n',
+            "setup.md": "Sometimes commence testing with npm test.\n",
+            "install.sh": 'cd "/home/example-user/work"\n',
+            "compose.yaml": "services:\n  service:\n    environment:\n      API_HOST: fixture-lan.internal\n",
+            "test.js": "console.log('ok');\n",
+            "person.txt": "example-user\n",
+            "blob.bin": b"\0\xff",
+        })
+        self.cli("batch", "config", "set", "review.privacy.usernames", '["example-user"]', "--yes")
+
+    def result(self, *args):
+        return json.loads(self.cli("review", "--json", *args).stdout)
+
+    def test_disabled_alias_config_local_findings_and_clean_tree(self):
+        self.prepare()
+        disabled = self.result("--public-ready", "--backend", "disabled")
+        alias = self.result("--public-ready", "--backend", "none")
+        self.assertEqual(disabled, alias)
+        self.assertEqual(disabled["coverage"]["tracked"], 7)
+        self.assertEqual(disabled["coverage"]["binary"], 1)
+        self.assertTrue(any(item["title"] == "License not detected" for item in disabled["findings"]))
+        self.assertTrue(any(item["path"] == "README.md" and item["edits"] for item in disabled["findings"]))
+        self.assertTrue(any(item["path"] == "compose.yaml" and item["edits"] for item in disabled["findings"]))
+        self.assertFalse(self.capture.exists())
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.cli("batch", "config", "set", "review.backend", "none", "--yes")
+        self.assertEqual(self.result("--privacy")["backend"], "disabled")
+        self.assertIn('"disabled"', self.cli("batch", "config", "get", "review.backend").stdout)
+
+    def test_ai_is_local_first_and_generates_documents_and_writing_fix(self):
+        self.prepare()
+        self.write("token.txt", "token = SYNTHETIC_fixture_value\n")
+        self.git("add", "token.txt")
+        self.mode.write_text("review-repair")
+        report = self.result("--public-ready")
+        self.assertEqual(len(report["ai_usage"]), 2)
+        context = self.capture.read_text()
+        for secret in ("example-user", "fixture-lan.internal", "SYNTHETIC_fixture_value", "token.txt"):
+            self.assertNotIn(secret, context)
+        self.assertGreater(report["coverage"]["ai_files"], 0)
+        titles = {item["title"] for item in report["findings"]}
+        self.assertTrue({"Create README.md", "Create AGENTS.md", "Clarify the test procedure"} <= titles)
+
+    def test_selective_preview_save_resume_apply_preserves_existing_index(self):
+        self.prepare()
+        self.write("other", "previously staged\n")
+        self.git("add", "other")
+        index = (self.work / ".git/index").read_bytes()
+        self.env["GIT_PAGER"] = "cat"
+        self.env["TERM"] = "xterm"
+        self.env.pop("NO_COLOR", None)
+        captured = self.terminal("review", [
+            ("Selection [Q]", "3"), ("Selection [B]", "d"), ("Selection [B]", "w"),
+            ("Selection [B]", "b"), ("Selection [B]", "b"),
+            ("Selection [Q]", "2"), ("Selection [B]", "d"), ("Selection [B]", "b"),
+            ("Selection [B]", "s"), ("Selection [B]", "b"),
+            ("Selection [Q]", "1"), ("Selection [B]", "d"), ("Selection [B]", "w"),
+            ("Selection [B]", "b"), ("Selection [B]", "a"), ("Selection [B]", "b"),
+            ("Selection [Q]", "v"),
+        ], args=("--docs",))
+        self.assertIn("Proposed remediation", captured)
+        self.assertIn("Create README.md", captured)
+        self.assertIn("Create AGENTS.md", captured)
+        self.assertIn("Clarify the test procedure", captured)
+        self.assertIn("\x1b[32m+", captured)
+        self.assertFalse((self.work / "README.md").exists())
+        resumed = self.terminal("review", [
+            ("Selection [Q]", "a"), ("Selection [B]", "y"), ("Selection [B]", "b"),
+            ("Selection [Q]", "v"),
+        ], args=("--resume", "--backend", "disabled"))
+        self.assertIn("Saved results", resumed)
+        self.assertIn("Applied and verified 1 worktree edit", resumed)
+        self.assertTrue((self.work / "README.md").exists())
+        self.assertFalse((self.work / "AGENTS.md").exists())
+        self.assertEqual((self.work / ".git/index").read_bytes(), index)
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+        self.cli("review", "--clear-session")
+        if self.show_demo:
+            print("=== Inspect and save a proposed README ===\n" + captured)
+            print("=== Resume and apply with AI disabled ===\n" + resumed)
+
+    def test_history_ignored_tracked_content_and_symlinks(self):
+        self.prepare()
+        outside = self.temp / "outside"
+        outside.write_text("token = synthetic_never_read\n")
+        (self.work / "link.md").symlink_to(outside)
+        self.write(".gitignore", "*.key\n")
+        self.write("archived.key", "token = synthetic_old_credential\n")
+        self.git("add", ".gitignore", "link.md")
+        self.git("add", "-f", "archived.key")
+        self.git("commit", "-qm", "test: save historical fixture")
+        report = self.result("--privacy", "--backend", "disabled")
+        self.assertTrue(any(item["path"] == "archived.key" for item in report["findings"]))
+        self.assertEqual(report["coverage"]["special"], 1)
+        self.git("rm", "archived.key")
+        self.git("commit", "-qm", "test: remove historical fixture")
+        report = self.result("--privacy", "--history", "--backend", "disabled")
+        self.assertTrue(any(item["path"] == "archived.key" and item["commit"] for item in report["findings"]))
+        self.assertNotIn("synthetic_old_credential", json.dumps(report))
+        self.assertFalse(self.capture.exists())
+
+    def test_stale_overlap_and_traversal_rejected(self):
+        self.prepare()
+        repo = Repo()
+        old = (self.work / "install.sh").read_text()
+        fix = review.Edit("install.sh", old, 'cd "${HOME}/work"\n')
+        for edits in ([fix, fix], [review.Edit("../outside", None, "changed")]):
+            with self.assertRaises(SmartError):
+                review_changes.apply(repo, edits, 4096)
+        self.write("install.sh", old + "# user change\n")
+        with self.assertRaisesRegex(SmartError, "changed"):
+            review_changes.apply(repo, [fix], 4096)
+        self.assertIn("# user change", (self.work / "install.sh").read_text())
+
+
+    def test_custom_style_budget_committed_scope_and_exact_privacy_exception(self):
+        self.prepare()
+        guidance = self.temp / "writing.md"
+        guidance.write_text("Use direct technical instructions.\n")
+        self.cli("batch", "config", "set", "review.documentation.instructions_file", str(guidance), "--yes")
+        report = self.result("--docs", "--writing-standard", "project", "--no-writing-review")
+        self.assertFalse(any(item["title"] == "Clarify the test procedure" for item in report["findings"]))
+        context = json.loads(self.capture.read_text())
+        self.assertIn("Use direct technical instructions.", context["writing_instructions"])
+        self.assertEqual(context["writing_standard"], "project")
+        self.write("test.js", "token = synthetic_dirty_secret\n")
+        committed = self.result("--committed", "--privacy", "--backend", "disabled")
+        current = self.result("--privacy", "--backend", "disabled")
+        self.assertFalse(any(item["path"] == "test.js" for item in committed["findings"]))
+        self.assertTrue(any(item["path"] == "test.js" for item in current["findings"]))
+        occurrence = next(item for item in current["findings"]
+                          if item["path"] == "person.txt" and item["exception"])
+        self.cli("batch", "config", "set", "review.privacy.exceptions", json.dumps([occurrence["exception"]]))
+        excepted = self.result("--privacy", "--backend", "disabled")
+        self.assertFalse(any(item["path"] == "person.txt" for item in excepted["findings"]))
+        self.assertTrue(any(item["path"] == "test.js" for item in excepted["findings"]))
+        self.cli("batch", "config", "set", "review.file_limit", "1")
+        self.assertGreater(self.result("--backend", "disabled")["coverage"]["budget"], 0)
+
+    def test_public_release_clean_terminal_and_transition_to_commit_planning(self):
+        self.prepare()
+        self.env["TERM"] = "xterm"
+        report = self.terminal("review", [("Selection [Q]", "q")],
+                               args=("--public-ready", "--backend", "disabled"), code=130)
+        self.assertIn("Working tree: Clean", report)
+        self.assertIn("Deterministic checks only", report)
+        self.assertIn("License not detected", report)
+        self.assertFalse(self.capture.exists())
+        self.cli("batch", "config", "set", "smart.mode", "auto", "--yes")
+        self.env["GIT_PAGER"] = "cat"
+        transition = self.terminal("review", [
+            ("Selection [Q]", "1"), ("Selection [B]", "a"), ("Selection [B]", "b"),
+            ("Selection [Q]", "a"), ("Selection [B]", "y"), ("Selection [B]", "c"),
+            ("Selection [Q]", "q"),
+        ], args=("--docs", "--backend", "disabled"), code=130)
+        self.assertIn("Opening Git Smart commit planning", transition)
+        self.assertIn("Proposed commit plan", transition)
+        self.assertFalse(self.git("diff", "--cached"))
+        self.assertTrue((self.work / "README.md").exists())
+        if self.show_demo:
+            print("=== Clean public-release review with AI disabled ===\n" + report)
+            print("=== Apply a local fix and enter commit planning ===\n" + transition)
+
+    def test_environment_example_keeps_only_names(self):
+        self.prepare()
+        self.write(".env", "API_TOKEN=synthetic_fixture_token\nPORT=8080\n")
+        self.git("add", ".env")
+        result = self.result("--public-ready", "--backend", "disabled")
+        expected = next(item for item in result["findings"] if item["title"] == "Missing environment example")
+        self.assertIn("API_TOKEN=\nPORT=\n", expected["edits"][0]["after"])
+        self.assertNotIn("synthetic_fixture_token", json.dumps(result))

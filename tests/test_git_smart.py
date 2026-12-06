@@ -44,6 +44,24 @@ if mode in ("fail", "slow-fail"):
     sys.exit(1)
 if mode == "invalid":
     result = {"unexpected": "execute touch forbidden"}
+elif prompt.startswith(("Review sanitized repository", "Return a corrected repository review")):
+    findings = []
+    for doc in context["missing_documents"]:
+        title = doc["path"]
+        value = ("# Fixture service\n\nRun the package's test script with `npm test`.\n"
+                 if title == "README.md" else "# Repository guidance\n\nInspect package.json before changing commands.\n")
+        ref = "unknown" if mode == "review-repair" and prompt.startswith("Review sanitized") else doc["id"]
+        findings.append(dict(category="docs", severity="ADVISORY", title="Create " + title,
+                             explanation="The package manifest defines a test script.", action="Create the document.",
+                             file=ref, writing_only=False, edits=[dict(file=ref, old="", new=value)]))
+    for entry in context["files"]:
+        if entry["path"] == "setup.md" and "Sometimes commence testing with npm test." in entry["content"]:
+            findings.append(dict(category="docs", severity="ADVISORY", title="Clarify the test procedure",
+                                 explanation="Use a direct instruction for the observed test command.",
+                                 action="Clarify the procedure.", file=entry["id"], writing_only=True,
+                                 edits=[dict(file=entry["id"], old="Sometimes commence testing with npm test.",
+                                             new="Run `npm test`.")]))
+    result = {"findings": findings}
 elif prompt.startswith("Correct the rejected"):
     result = context["rejected_plan"]
     if mode == "repair-fail":
@@ -489,7 +507,7 @@ class GitSmartTest(GitFixture):
         script("install.sh")
         config = self.home / ".config/git-smart/config.toml"
         self.assertIn("codex-wrapper", config.read_text())
-        for alias in ("sa", "sc", "smart-add", "smart-commit", "smart", "sm"):
+        for alias in ("sa", "sc", "smart-add", "smart-commit", "smart", "sm", "smart-review", "sr"):
             self.assertIn(b"usage:", self.git(alias, "-h"))
         self.seed({"nested/base": "old\n"})
         worktree = self.temp / "other"
@@ -509,6 +527,7 @@ class GitSmartTest(GitFixture):
         self.assertEqual(self.git("config", "--global", "alias.sc"), b"status\n")
         self.assertFalse((self.home / ".local/bin/git-smart-add").exists())
         self.assertFalse((self.home / ".local/bin/git-smart-batch").exists())
+        self.assertFalse((self.home / ".local/bin/git-smart-review").exists())
         self.assertFalse(subprocess.run(["git", "config", "--global", "--get", "alias.sm"],
                                         env=self.env, capture_output=True).stdout)
         script("uninstall.sh", "--remove-config")

@@ -18,7 +18,7 @@ from .git import SmartError
 from .settings_registry import BACKEND_LABELS, BACKENDS, persistent, validate_setting
 
 ALIASES = {"smart-add": "add", "sa": "add", "smart-commit": "commit",
-           "sc": "commit", "smart": "batch", "sm": "batch"}
+           "sc": "commit", "smart": "batch", "sm": "batch", "smart-review": "review", "sr": "review"}
 
 
 def alias_value(action):
@@ -132,6 +132,8 @@ def fresh_settings(args, out):
                 key = f"backends.{selected}.{field}"
                 values[key] = validate_setting(key, value)
     elif args.endpoint or args.model:
+        if selected == "disabled":
+            raise SmartError("A disabled backend does not take an endpoint or model.")
         if args.endpoint:
             raise SmartError("--endpoint requires an HTTP backend.")
         key = f"backends.{selected}.model"
@@ -202,7 +204,7 @@ def install(root, argv):
         out.heading("Installation complete.", blank=True)
         out.blank()
         for command, label in (("git sa", "Intelligently stage changes"), ("git sc", "Generate a commit message"),
-                               ("git sm", "Plan and execute commits"), ("git sm config", "Manage settings"),
+                               ("git sm", "Plan and execute commits"), ("git sr", "Review and improve repositories"), ("git sm config", "Manage settings"),
                                ("git sm doctor", "Check backend setup")):
             out.text(label, prefix=f"  {command:<14}")
         if str(destination) not in os.get_exec_path():
@@ -212,8 +214,8 @@ def install(root, argv):
             if selected in ("codex", "claude"):
                 login = "codex login" if selected == "codex" else "claude auth login"
                 out.text(f"If needed, sign in with {login}.")
-            elif not values.get(f"backends.{selected}.model") or (
-                    selected == "openai_compatible" and not values.get(f"backends.{selected}.base_url")):
+            elif selected != "disabled" and (not values.get(f"backends.{selected}.model") or (
+                    selected == "openai_compatible" and not values.get(f"backends.{selected}.base_url"))):
                 out.text("Backend setup pending. Set the endpoint and model with git sm config.")
             if selected == "openai_compatible":
                 out.text("For authenticated endpoints, supply GIT_SMART_API_KEY in the environment.")
@@ -247,6 +249,9 @@ def doctor(argv):
             alias_entries(key) == [alias_value(action)] for key, action in ALIASES.items()) else "Incomplete"))
         out.heading("Configuration", blank=True)
         out.text(f"Selected backend: {BACKEND_LABELS[name]}")
+        if name == "disabled":
+            out.text("No AI inference requests were made.")
+            return 0
         model = persistent(config, "smart.model")[0] or persistent(config, f"backends.{name}.model")[0]
         out.text("Model: " + ("Configured" if model else "CLI default" if name in ("codex", "claude") else "Missing"))
         if name in ("ollama", "openai_compatible"):

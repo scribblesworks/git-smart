@@ -6,8 +6,9 @@ from .git import SmartError
 
 VALUES = ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "inherit")
 LEVELS = VALUES[1:-1]
-DEFAULTS = {"add": "medium", "commit": "low", "batch": "medium", "repair": "low", "regenerate": "low"}
+DEFAULTS = {"review": "medium", "add": "medium", "commit": "low", "batch": "medium", "repair": "low", "regenerate": "low"}
 KEYS = {
+    "review": "review.reasoning_effort",
     "add": "smart_add.reasoning_effort", "commit": "smart_commit.reasoning_effort",
     "batch": "smart.reasoning_effort", "repair": "smart.repair_reasoning_effort",
     "regenerate": "smart.regenerate_reasoning_effort",

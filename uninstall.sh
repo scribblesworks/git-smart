@@ -9,10 +9,11 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 command -v git >/dev/null || { echo 'Git is required.' >&2; exit 1; }
 
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-for key in smart-add sa smart-commit sc smart sm; do
+for key in smart-add sa smart-commit sc smart sm smart-review sr; do
     case $key in
         sa|smart-add) action=add ;;
         sc|smart-commit) action=commit ;;
+        sr|smart-review) action=review ;;
         *) action=batch ;;
     esac
     expected=$(printf '!GIT_SMART_INSTALLED=1 exec "$HOME/.local/bin/git-smart-%s"' "$action")
@@ -20,7 +21,7 @@ for key in smart-add sa smart-commit sc smart sm; do
         git config --global --fixed-value --unset-all "alias.$key" "$expected"
     fi
 done
-for action in add commit batch; do
+for action in add commit batch review; do
     target=$HOME/.local/bin/git-smart-$action
     if [ -L "$target" ] && [ "$(readlink -- "$target")" = "$root/bin/git-smart-$action" ]; then
         rm -- "$target"

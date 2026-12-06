@@ -71,6 +71,7 @@ class SetupTest(unittest.TestCase):
         upgrade = self.install("--non-interactive", "--backend", "ollama")
         self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
         self.assertIn("Existing configuration preserved", upgrade.stdout)
+        self.assertIn("git sm doctor Check backend setup", upgrade.stdout)
         self.assertNotIn("Selection [", upgrade.stdout)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.home / "backend-called").exists())

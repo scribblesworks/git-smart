@@ -202,7 +202,8 @@ def install(root, argv):
         out.heading("Installation complete.", blank=True)
         out.blank()
         for command, label in (("git sa", "Intelligently stage changes"), ("git sc", "Generate a commit message"),
-                               ("git sm", "Plan and execute commits"), ("git sm config", "Manage settings")):
+                               ("git sm", "Plan and execute commits"), ("git sm config", "Manage settings"),
+                               ("git sm doctor", "Check backend setup")):
             out.text(label, prefix=f"  {command:<14}")
         if str(destination) not in os.get_exec_path():
             out.text(f"Add {destination} to PATH to run launchers directly.")

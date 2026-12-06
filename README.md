@@ -313,6 +313,14 @@ and plan. Inspect them locally and use `--allow-sensitive` only if you intend
 to send the affected context to the backend. Approving a group in the warning
 menu does not authorize transmitting withheld content.
 
+Warning review counts groups with an approval and groups still awaiting review.
+An approved warning still shows its explanation, recommended action, and affected
+paths. Its label is marked as acknowledged and the group number turns green in
+color terminals. Skipping clears that group's approval. Restoring it or
+reanalyzing requires a fresh approval where review is still required.
+
+[Warning review before approval, after approval, and after revocation](docs/warning-approval-capture.txt) · [ANSI capture](docs/warning-approval-capture.ansi)
+
 ### Rejected plans
 
 Git Smart gives the model request-scoped unit IDs such as `U001`. It keeps

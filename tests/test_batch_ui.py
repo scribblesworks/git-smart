@@ -67,6 +67,49 @@ class BatchLayoutTest(unittest.TestCase):
             plain, _ = self.render(56)
         self.assertEqual(plain.splitlines().count("-" * 56), 7)
 
+    def test_approved_warning_only_changes_presentation(self):
+        _, view = self.render(92, True)
+        group = view.groups[-1]
+        before = json.dumps(group.warnings, sort_keys=True)
+        out = view.out
+        out.stream.seek(0)
+        out.stream.truncate(0)
+        with patch("git_smart.ui.supports_strikethrough", return_value=True):
+            view.detail(group, warnings_only=True, approved=True)
+        shown = out.stream.getvalue()
+        self.assertIn("\x1b[1;32m[8] ", shown)
+        self.assertIn("\x1b[2;9mReview required\x1b[0m  \x1b[32m✓ Approved", shown)
+        self.assertIn("\x1b[36m    Advisory: ", shown)
+        self.assertIn("Some hook files may contain generated runtime state.", shown)
+        self.assertIn("Review the files before approving this group.", shown)
+        self.assertEqual(before, json.dumps(group.warnings, sort_keys=True))
+        self.assertTrue(group.review)
+        group.warnings.append(batch.warning("block", "BLOCKING", "repository_state", "Index changed."))
+        out.stream.seek(0)
+        out.stream.truncate(0)
+        view.detail(group, warnings_only=True, approved=True)
+        self.assertIn("\x1b[1;31m[8] ", out.stream.getvalue())
+        self.assertNotIn("✓ Approved", out.stream.getvalue())
+
+    def test_acknowledged_fallback_wraps_and_remains_readable(self):
+        class AsciiStream(io.StringIO):
+            encoding = "ascii"
+
+        stream = AsciiStream()
+        out = ui.Display(stream, 36, colors=False)
+        out.warning("REVIEW_REQUIRED", "Possible generated files.", indent="    ", approved=True)
+        plain = stream.getvalue()
+        self.assertIn("Review required (acknowledged)", plain)
+        self.assertIn("[Approved]", plain)
+        self.assertIn("      Possible generated files.", plain)
+        self.assertNotIn("\x1b", plain)
+        self.assertLessEqual(max(map(len, plain.splitlines())), 36)
+        with patch("git_smart.ui.supports_strikethrough", return_value=False):
+            colored = io.StringIO()
+            ui.Display(colored, 92, colors=True).warning("REVIEW_REQUIRED", "Fixture.", approved=True)
+        self.assertIn("(acknowledged)", colored.getvalue())
+        self.assertNotIn("\x1b[2;9m", colored.getvalue())
+
     def test_filenames_warnings_and_singular_counts(self):
         self.assertEqual(ui.filename("normal/a.yaml"), "normal/a.yaml")
         self.assertEqual(ui.filename("new\nfile"), "'new\\nfile'")
@@ -175,6 +218,24 @@ class BatchUIIntegrationTest(test_git_smart.GitFixture):
         self.assertFalse(self.git("ls-files"))
         if self.show_demo:
             print(output)
+
+    def test_reanalysis_discards_review_acknowledgments(self):
+        self.changes()
+        self.mode.write_text("behavioral")
+        output = self.terminal("batch", [
+            ("Selection [Q]", "2"),
+            ("Selection [B]", "a"),
+            ("Approve this review-required group?", "y"),
+            ("Selection [B]", "b"),
+            ("Selection [Q]", "r"),
+            ("Selection [Q]", "q"),
+        ], code=130, args=("--personality", "classic"))
+        old, fresh = output.rsplit("Analyzing working tree", 1)
+        self.assertIn("Review required (acknowledged)", old)
+        self.assertIn("Review required:", fresh)
+        self.assertNotIn("acknowledged", fresh)
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\ncall\n")
+        self.assertFalse(self.git("ls-files"))
 
     def test_personality_keeps_operational_labels_and_uses_one_request(self):
         self.changes()

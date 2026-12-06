@@ -258,6 +258,65 @@ class ScreenTest(test_git_smart.GitFixture):
                           + ESC.sub(lambda match: match[0] if match[0].endswith("m") else "",
                                     active).replace("\r", ""))
 
+    def test_warning_approval_redraw_and_revoke(self):
+        command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py")), "--approval-demo"]
+        env = {**self.env, "TERM": "xterm-256color", "GIT_PAGER": "cat"}
+        env.pop("NO_COLOR", None)
+        session = Session(command, env, self.temp, height=72, width=86)
+        self.addCleanup(session.close)
+        plan_prompt = "Selection [Q]:"
+        group_prompt = "Selection [B]:"
+        review_prompt = "Group number to review, or Enter to return:"
+        session.read(plan_prompt)
+        session.send("w")
+        before = session.read(review_prompt)
+        self.assertIn("Group review: 0 approved · 2 require review", before)
+        self.assertIn("\x1b[1;33m[8] ", before)
+        session.send("8")
+        session.read(group_prompt)
+        session.send("a")
+        session.read("Approve this review-required group?")
+        session.send("y")
+        session.read(group_prompt)
+        session.send("b")
+        after = session.read(review_prompt)
+        self.assertIn("Group review: 1 approved · 1 requires review", after)
+        self.assertIn("\x1b[1;32m[8] ", after)
+        self.assertIn("\x1b[1;33m[7] ", after)
+        self.assertIn("\x1b[2;9mReview required\x1b[0m  \x1b[32m✓ Approved", after)
+        self.assertIn("media/compose.yaml", after)
+        self.assertIn("    Advisory: Automatically imports", viewport(after))
+        session.resize(22, 72)
+        session.read(review_prompt)
+        session.send("\x1b[B", newline=False)
+        scrolled = viewport(session.read(review_prompt))
+        self.assertIn("Lines 2–", scrolled)
+        session.send("8")
+        session.read(group_prompt)
+        session.send("b")
+        self.assertEqual(viewport(session.read(review_prompt)), scrolled)
+        session.resize(72, 86)
+        session.read(review_prompt)
+        session.send("8")
+        session.read(group_prompt)
+        session.send("s")
+        session.read(group_prompt)
+        session.send("u")
+        session.read(group_prompt)
+        session.send("b")
+        revoked = session.read(review_prompt)
+        self.assertIn("Group review: 0 approved · 2 require review", revoked)
+        self.assertNotIn("✓ Approved", revoked)
+        session.send("")
+        session.read(plan_prompt)
+        session.send("q")
+        session.read("Batch cancelled.")
+        if self.show_demo:
+            for label, frame in (("Before approval", before), ("After approval", after), ("After revocation", revoked)):
+                active = frame.split(REDRAW)[-1]
+                print(f"\n=== {label} ===\n" + ESC.sub(
+                    lambda match: match[0] if match[0].endswith("m") else "", active).replace("\r", ""))
+
     def test_fixture_capture(self):
         command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]
         env = {**self.env, "TERM": "xterm-256color", "GIT_PAGER": "cat"}

@@ -403,12 +403,12 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             for index, item in enumerate(items):
                 group = view.by_id[item["id"]]
                 out.group_gap(index)
-                view.group_heading(group, blocked=state == "failed")
+                view.group_heading(group, approved=group.id in approvals, blocked=state == "failed")
                 indent = " " * (view.number_width + 1)
                 if item.get("reason"):
                     reason = item["reason"]
                     out.text(reason[:1].upper() + reason[1:].rstrip(".") + ".", prefix=indent)
-                view.group_warnings(group, indent=indent)
+                view.group_warnings(group, indent=indent, approved=group.id in approvals)
                 if item.get("commit"):
                     out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix=indent)
         for key, label in (("excluded_changes", "Excluded changes"), ("ungrouped", "Ungrouped changes")):

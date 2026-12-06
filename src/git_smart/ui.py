@@ -1,6 +1,7 @@
 """Terminal interaction and safe display of repository and model data."""
 
 import os
+from functools import lru_cache
 import shutil
 import subprocess
 import sys
@@ -152,7 +153,8 @@ def create_commit(activity, repo, plan, message, *, status="", output=None):
 
 
 STYLES = {"heading": 1, "subject": 1, "key": 1, "file": 2,
-          "review_number": "1;33", "blocked_number": "1;31", "dependency": 36,
+          "review_number": "1;33", "approved_number": "1;32", "blocked_number": "1;31",
+          "acknowledged": "2;9", "dependency": 36,
           "INFO": 36, "ADVISORY": 36, "REVIEW_REQUIRED": 33, "BLOCKING": 31, "success": 32}
 WARNING_LABELS = {
     "INFO": "Info", "ADVISORY": "Advisory", "REVIEW_REQUIRED": "Review required",
@@ -170,6 +172,21 @@ def filename(path):
         return path
     return ascii(path)
 
+
+
+@lru_cache(maxsize=1)
+def supports_strikethrough(term):
+    if not term or term == "dumb":
+        return False
+    try:
+        import curses
+    except ImportError:
+        return False
+    try:
+        curses.setupterm(term=term)
+        return curses.tigetstr("smxx") == b"\x1b[9m"
+    except (OSError, curses.error):
+        return False
 
 class Display:
     """Width-aware, theme-native terminal typography."""
@@ -221,15 +238,34 @@ class Display:
 
     def group_heading(self, number, subject, *, width=3, status=""):
         prefix = f"{f'[{number}]':<{width}} "
-        role = {"review": "review_number", "blocked": "blocked_number"}.get(status, "key")
+        role = {"review": "review_number", "approved": "approved_number", "blocked": "blocked_number"}.get(status, "key")
         self.text(subject, prefix=prefix, indent=" " * len(prefix), role="subject", prefix_role=role)
 
     def raw(self, value):
         print(clean(value), file=self.stream)
 
-    def warning(self, severity, explanation, *, indent="", resolution=""):
-        prefix = indent + WARNING_LABELS[severity] + ": "
-        self.text(safe_path(explanation), prefix=prefix, indent=indent + "  ", prefix_role=severity)
+    def warning(self, severity, explanation, *, indent="", resolution="", approved=False):
+        label = WARNING_LABELS[severity]
+        if approved and severity == "REVIEW_REQUIRED":
+            strike = self.colors and supports_strikethrough(os.getenv("TERM"))
+            if not strike:
+                label += " (acknowledged)"
+            encoding = getattr(self.stream, "encoding", None) or sys.stdout.encoding or "ascii"
+            try:
+                "✓".encode(encoding)
+                badge = "✓ Approved"
+            except UnicodeEncodeError:
+                badge = "[Approved]"
+            role = "acknowledged" if strike else "file"
+            if len(indent + label + "  " + badge) <= self.width:
+                print(indent + self.style(label, role) + "  " + self.style(badge, "success"), file=self.stream)
+            else:
+                self.text(label, prefix=indent, role=role)
+                self.text(badge, prefix=indent + "  ", role="success")
+            self.text(safe_path(explanation), prefix=indent + "  ")
+        else:
+            self.text(safe_path(explanation), prefix=indent + label + ": ",
+                      indent=indent + "  ", prefix_role=severity)
         if resolution:
             self.text(safe_path(resolution), prefix=indent + "  ", role="file")
 

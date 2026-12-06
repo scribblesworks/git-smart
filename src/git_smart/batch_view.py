@@ -79,22 +79,28 @@ class PlanView:
             self.out.text(f"[{self.numbers[key]}] {description}",
                           prefix=indent if detail else indent + "Depends on ", role="dependency")
 
-    def group_warnings(self, group, *, indent="    ", detail=False, show_single_path=False):
+    def group_warnings(self, group, *, indent="    ", detail=False, show_single_path=False, approved=False):
         seen_paths = set()
         include_paths = detail and (show_single_path or len(self.files(group, False)) != 1)
         for index, warning in enumerate(group.warnings):
             if detail and index:
                 self.out.blank()
+            acknowledged = approved and not group.blocked and warning["severity"] == "REVIEW_REQUIRED"
             self.out.warning(warning["severity"], warning["explanation"], indent=indent,
-                             resolution=warning["resolution"] if detail else "")
-            if include_paths:
+                             resolution=warning["resolution"] if detail or acknowledged else "",
+                             approved=acknowledged)
+            if include_paths or acknowledged:
                 paths = {self.by_reference[ref].path for ref in warning["units"] if ref in self.by_reference}
                 for path in sorted(paths - seen_paths):
                     self.out.text(ui.filename(path), prefix=indent + "  ", role="file")
                 seen_paths.update(paths)
 
     def group_heading(self, group, *, approved=False, blocked=False):
-        status = "blocked" if group.blocked or blocked else "review" if group.review and not approved else ""
+        status = ""
+        if group.blocked or blocked:
+            status = "blocked"
+        elif group.review:
+            status = "approved" if approved else "review"
         self.out.group_heading(self.numbers[group.id], group.message.splitlines()[0],
                                width=self.number_width, status=status)
 
@@ -108,7 +114,7 @@ class PlanView:
             self.group_heading(group, approved=group.id in approved, blocked=status == "index")
             indent = " " * (self.number_width + 1)
             self.file_list(group, compact=compact and not verbose, indent=indent)
-            if group.id in approved and group.review:
+            if group.id in approved and group.review and not group.blocked and status != "index":
                 out.text("Approved for execution", prefix=indent, role="success")
             if status in ("dependency", "index", "limit"):
                 out.text(f"Deferred: {STATUS[status]}.", prefix=indent, role="dependency")
@@ -118,22 +124,36 @@ class PlanView:
             if group.depends_on or group.warnings:
                 out.blank()
             self.dependencies(group, indent=indent)
-            self.group_warnings(group, indent=indent, detail=verbose)
-        self.summary(decisions)
+            self.group_warnings(group, indent=indent, detail=verbose, approved=group.id in approved)
+        self.summary(decisions, approved)
 
-    def summary(self, decisions):
+    def summary(self, decisions, approved=(), *, warning_review=False):
         out = self.out
         counts = Counter(decisions.values())
         out.screen_summary = " · ".join(
             f"{count} {label}" for count, label in (
-                (counts["eligible"], "eligible"), (counts["review"], "requires review"),
+                (counts["eligible"], "eligible"),
+                (counts["review"], "requires review" if counts["review"] == 1 else "require review"),
                 (counts["blocked"] + counts["index"], "blocked"),
             ) if count or label == "eligible"
         )
+        reviewable = [group for group in self.groups if group.review and not group.blocked
+                      and decisions.get(group.id) != "index"]
+        accepted = sum(group.id in approved for group in reviewable)
+        outstanding = len(reviewable) - accepted
+        if warning_review:
+            review = (f"{accepted} approved · {outstanding} "
+                      f"{'requires' if outstanding == 1 else 'require'} review")
+            out.blank()
+            out.text(review, prefix="Group review: ")
         out.heading("Plan summary", blank=True)
         out.blank()
-        metrics = [("Eligible commits", counts["eligible"]), ("Requires review", counts["review"]),
-                   ("Blocked", counts["blocked"] + counts["index"])]
+        metrics = [("Eligible commits", counts["eligible"])]
+        if not warning_review:
+            metrics.append(("Requires review", counts["review"]))
+            if accepted:
+                metrics.append(("Approved groups", accepted))
+        metrics.append(("Blocked", counts["blocked"] + counts["index"]))
         for label, size in (("Awaiting prerequisites", counts["dependency"]),
                             ("Beyond commit limit", counts["limit"]),
                             ("Skipped groups", counts["skipped"]), ("Not selected", counts["unselected"]),
@@ -143,11 +163,12 @@ class PlanView:
                 metrics.append((label, size))
         out.metrics(metrics)
         advisory = any(w["severity"] == "ADVISORY" for group in self.groups for w in group.warnings)
-        if advisory or counts["review"]:
+        needs_review = outstanding if warning_review else counts["review"]
+        if advisory or needs_review:
             out.blank()
         if advisory:
             out.text("Advisories do not prevent execution.")
-        if counts["review"]:
+        if needs_review:
             out.text("Groups requiring review remain unstaged unless explicitly approved.")
         if counts["blocked"] or counts["index"]:
             out.text("Blocked groups cannot be executed until the underlying issue is resolved.")
@@ -200,7 +221,7 @@ class PlanView:
             if not warnings_only:
                 out.text("Warnings", prefix=indent, role="heading")
                 out.blank()
-            self.group_warnings(group, indent=indent, detail=True, show_single_path=warnings_only)
+            self.group_warnings(group, indent=indent, detail=True, show_single_path=warnings_only, approved=approved)
             if group.review:
                 out.blank()
                 out.text("Approval applies to this group only. It does not authorize sending sensitive content.",
@@ -407,7 +428,7 @@ class Review:
         def render():
             self.view.out.heading("Warning review")
             decisions = self.decisions()
-            self.view.summary(decisions)
+            self.view.summary(decisions, self.approved, warning_review=True)
             self.view.warning_groups(decisions, self.approved)
 
         answer = self.ask(render, "Group number to review, or Enter to return: ")
@@ -433,7 +454,9 @@ class Review:
 
         individual = kind == "individual-group"
         back = {"warnings": "warning review", "group": "group details", "individual-group": "group details"}.get(self.stack[-2][0], "plan")
-        can_approve = group.review and not group.blocked and group.id not in self.approved and group.id not in self.skipped
+        blocked = group.blocked or self.decisions().get(group.id) == "index"
+        can_approve = (group.review and not group.blocked and group.id not in self.approved
+                       and group.id not in self.skipped)
         actions = [("D", "View complete diff"), ("F", "View file and hunk details")]
         if group.warnings and kind != "group-warnings":
             actions.append(("W", "Review warnings"))
@@ -447,8 +470,8 @@ class Review:
 
         def render():
             self.view.detail(group, warnings_only=kind == "group-warnings", approved=group.id in self.approved,
-                             blocked=self.decisions().get(group.id) == "index")
-            if group.id in self.approved:
+                             blocked=blocked)
+            if group.id in self.approved and not blocked:
                 self.view.out.text("Group approved.", prefix=" " * (self.view.number_width + 1), role="success")
             if group.id in self.skipped:
                 self.view.out.text("Group marked to skip.", prefix=" " * (self.view.number_width + 1))

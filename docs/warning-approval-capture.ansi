@@ -1,0 +1,168 @@
+=== Before approval ===
+[1mWarning review[0m
+
+Group review: 0 approved · 2 require review
+
+[1mPlan summary[0m
+
+  Eligible commits  6
+  Blocked           0
+  Withheld paths    [33m1[0m
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+[1mSensitive content withheld[0m
+
+  [2mgateway/.env.example (matched a sensitive filename rule)[0m
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[1m[4] [0m[1mchore(build): mount the shared Docker builds directory[0m
+
+[36m    Advisory: [0mExpands the container’s access to host files. Check that the build
+[36m      [0mdirectory contains only shared inputs.
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;33m[7] [0m[1mfeat(worker): add an isolated background worker[0m
+
+[36m    Advisory: [0mBackground jobs share inference capacity with interactive requests.
+      [2mCheck available capacity before enabling concurrent jobs.[0m
+      [2mworker/compose.yaml[0m
+
+[33m    Review required: [0mThe worker configuration may include machine-specific state.
+      [2mReview the worker configuration before approving.[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;33m[8] [0m[1mfeat(media): queue automatic disc imports for the media worker[0m
+
+[36m    Advisory: [0mAutomatically imports discs before someone can review their contents.
+
+[33m    Review required: [0mSome hook files may contain generated runtime state.
+      [2mReview the files before approving this group.[0m
+      [2mmedia/compose.yaml[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+
+Group number to review, or Enter to return:
+
+=== After approval ===
+[1mWarning review[0m
+
+Group review: 1 approved · 1 requires review
+
+[1mPlan summary[0m
+
+  Eligible commits  7
+  Blocked           0
+  Withheld paths    [33m1[0m
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+[1mSensitive content withheld[0m
+
+  [2mgateway/.env.example (matched a sensitive filename rule)[0m
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[1m[4] [0m[1mchore(build): mount the shared Docker builds directory[0m
+
+[36m    Advisory: [0mExpands the container’s access to host files. Check that the build
+[36m      [0mdirectory contains only shared inputs.
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;33m[7] [0m[1mfeat(worker): add an isolated background worker[0m
+
+[36m    Advisory: [0mBackground jobs share inference capacity with interactive requests.
+      [2mCheck available capacity before enabling concurrent jobs.[0m
+      [2mworker/compose.yaml[0m
+
+[33m    Review required: [0mThe worker configuration may include machine-specific state.
+      [2mReview the worker configuration before approving.[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;32m[8] [0m[1mfeat(media): queue automatic disc imports for the media worker[0m
+
+[36m    Advisory: [0mAutomatically imports discs before someone can review their contents.
+
+    [2;9mReview required[0m  [32m✓ Approved[0m
+      Some hook files may contain generated runtime state.
+      [2mReview the files before approving this group.[0m
+      [2mmedia/compose.yaml[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+
+Group number to review, or Enter to return:
+
+=== After revocation ===
+[1mWarning review[0m
+
+Group review: 0 approved · 2 require review
+
+[1mPlan summary[0m
+
+  Eligible commits  6
+  Blocked           0
+  Withheld paths    [33m1[0m
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+[1mSensitive content withheld[0m
+
+  [2mgateway/.env.example (matched a sensitive filename rule)[0m
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[1m[4] [0m[1mchore(build): mount the shared Docker builds directory[0m
+
+[36m    Advisory: [0mExpands the container’s access to host files. Check that the build
+[36m      [0mdirectory contains only shared inputs.
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;33m[7] [0m[1mfeat(worker): add an isolated background worker[0m
+
+[36m    Advisory: [0mBackground jobs share inference capacity with interactive requests.
+      [2mCheck available capacity before enabling concurrent jobs.[0m
+      [2mworker/compose.yaml[0m
+
+[33m    Review required: [0mThe worker configuration may include machine-specific state.
+      [2mReview the worker configuration before approving.[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+[2m─────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1;33m[8] [0m[1mfeat(media): queue automatic disc imports for the media worker[0m
+
+[36m    Advisory: [0mAutomatically imports discs before someone can review their contents.
+
+[33m    Review required: [0mSome hook files may contain generated runtime state.
+      [2mReview the files before approving this group.[0m
+      [2mmedia/compose.yaml[0m
+
+    [2mApproval applies to this group only. It does not authorize sending sensitive[0m
+    [2mcontent.[0m
+
+
+Group number to review, or Enter to return:

@@ -1,0 +1,168 @@
+=== Before approval ===
+Warning review
+
+Group review: 0 approved · 2 require review
+
+Plan summary
+
+  Eligible commits  6
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[4] chore(build): mount the shared Docker builds directory
+
+    Advisory: Expands the container’s access to host files. Check that the build
+      directory contains only shared inputs.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background worker
+
+    Advisory: Background jobs share inference capacity with interactive requests.
+      Check available capacity before enabling concurrent jobs.
+      worker/compose.yaml
+
+    Review required: The worker configuration may include machine-specific state.
+      Review the worker configuration before approving.
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports for the media worker
+
+    Advisory: Automatically imports discs before someone can review their contents.
+
+    Review required: Some hook files may contain generated runtime state.
+      Review the files before approving this group.
+      media/compose.yaml
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+
+Group number to review, or Enter to return:
+
+=== After approval ===
+Warning review
+
+Group review: 1 approved · 1 requires review
+
+Plan summary
+
+  Eligible commits  7
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[4] chore(build): mount the shared Docker builds directory
+
+    Advisory: Expands the container’s access to host files. Check that the build
+      directory contains only shared inputs.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background worker
+
+    Advisory: Background jobs share inference capacity with interactive requests.
+      Check available capacity before enabling concurrent jobs.
+      worker/compose.yaml
+
+    Review required: The worker configuration may include machine-specific state.
+      Review the worker configuration before approving.
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports for the media worker
+
+    Advisory: Automatically imports discs before someone can review their contents.
+
+    Review required  ✓ Approved
+      Some hook files may contain generated runtime state.
+      Review the files before approving this group.
+      media/compose.yaml
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+
+Group number to review, or Enter to return:
+
+=== After revocation ===
+Warning review
+
+Group review: 0 approved · 2 require review
+
+Plan summary
+
+  Eligible commits  6
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally.
+Use --allow-sensitive only if you intend to authorize transmission.
+
+[4] chore(build): mount the shared Docker builds directory
+
+    Advisory: Expands the container’s access to host files. Check that the build
+      directory contains only shared inputs.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background worker
+
+    Advisory: Background jobs share inference capacity with interactive requests.
+      Check available capacity before enabling concurrent jobs.
+      worker/compose.yaml
+
+    Review required: The worker configuration may include machine-specific state.
+      Review the worker configuration before approving.
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+─────────────────────────────────────────────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports for the media worker
+
+    Advisory: Automatically imports discs before someone can review their contents.
+
+    Review required: Some hook files may contain generated runtime state.
+      Review the files before approving this group.
+      media/compose.yaml
+
+    Approval applies to this group only. It does not authorize sending sensitive
+    content.
+
+
+Group number to review, or Enter to return:

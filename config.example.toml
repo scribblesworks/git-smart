@@ -5,6 +5,7 @@ exclude = ["*.tfvars", "*.tfvars.json"]
 
 [backends.codex]
 command = "codex"
+# reasoning_effort = "medium"  # Overrides operation defaults when set.
 timeout = 120
 retries = 0
 
@@ -15,15 +16,23 @@ api_key_env = "GIT_SMART_API_KEY"
 timeout = 120
 retries = 1
 response_format = "json_object"
+# reasoning_effort = "auto"
+# reasoning_profiles = ["routed-model=reasoning_effort:low,medium"]
 
 [smart_add]
+# reasoning_effort = "medium"
 # backend = "openai_compatible"
 # model = "configured-model"
 
 [smart_commit]
+# reasoning_effort = "low"
+# regenerate_reasoning_effort = "low"
 # backend = "codex"
 
 [smart]
+# reasoning_effort = "medium"
+# repair_reasoning_effort = "low"
+# regenerate_reasoning_effort = "low"
 mode = "interactive"
 # max_commits = 3
 plan_repair_attempts = 2
@@ -50,3 +59,4 @@ spinner = true
 terminal_title = true
 show_elapsed_time = true
 file_list_limit = 6
+navigation_style = "screen"

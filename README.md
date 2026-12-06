@@ -150,6 +150,32 @@ cannot commit that staged diff, it leaves the index alone and skips work that
 could mix with it. If an excluded path is already staged, the batch stops for
 manual index review.
 
+### Screen navigation
+
+Interactive review uses an alternate terminal buffer when both input and output
+are terminals and the terminal type supports it. The normal shell buffer stays
+in place. Enter `+` or `-` to page through long views. The current view reflows
+after a resize. Back returns to the immediate parent, including from a diff,
+editor, or warning detail view. Returning to the plan shows the current
+messages, approvals, skipped groups, and selected order.
+
+Git Smart suspends its screen while the configured Git pager or editor is open.
+If the pager is `cat` or unavailable, the diff opens in a local paged view.
+Navigation makes no AI requests. Once execution starts, progress and results
+remain in the normal terminal buffer.
+
+The screen mode uses the xterm-compatible alternate buffer available in many
+Linux terminals, Windows Terminal through WSL, and compatible SSH and tmux
+sessions. Unsupported terminals, `TERM=dumb`, redirected streams, and JSON
+use plain output. Use `--navigation-style append` for a traditional transcript
+or set `ui.navigation_style` with `git sm config set ui.navigation_style append`.
+
+[Captured navigation walkthrough](docs/navigation-capture.txt) · [Rendered screen excerpts](docs/navigation-capture.png)
+
+Run `python3 tests/navigation_demo.py` for a fixture with no AI calls or Git
+operations. Select group 8, inspect its warnings and diff, approve it, and
+return to the plan to see the eligibility count change.
+
 ### Warnings
 
 | Terminal label | Batch behavior |
@@ -509,6 +535,100 @@ response_format = "json_schema"
 ```
 
 For another service, use that service's chat completions base URL. Change `response_format` to `json_object` if necessary. Git Smart validates the response against its schema in either mode. Requests go only to the selected backend. Use the endpoint URL and your deployment settings to determine where the data goes, including whether a proxy forwards it upstream.
+
+## Reasoning effort
+
+Git Smart passes Codex an explicit request preference by default. These are
+Git Smart defaults:
+
+| Operation | Codex default |
+| --- | --- |
+| Smart add | `medium` |
+| Smart commit | `low` |
+| Batch planning | `medium` |
+| Plan repair | `low` |
+| Message regeneration | `low` |
+
+```sh
+git sc --effort low
+git sa --effort high
+git sm --effort low --repair-effort low
+git sm --effort high
+git sm config set smart.reasoning_effort low
+git sm config reset smart.reasoning_effort
+```
+
+Use `--effort` for the initial request, `--repair-effort` for batch correction,
+and `--regenerate-effort` for message regeneration. A planning override applies
+only to planning. In a batch, correction and regeneration retain the selected
+batch backend and model.
+
+The precedence is CLI, operation environment variable, global environment
+variable, explicit operation setting, explicit backend default, then the
+application default. The operation variables are `GIT_SMART_ADD_EFFORT`,
+`GIT_SMART_COMMIT_EFFORT`, `GIT_SMART_BATCH_EFFORT`,
+`GIT_SMART_REPAIR_EFFORT`, and `GIT_SMART_REGENERATE_EFFORT`.
+The global variable is `GIT_SMART_REASONING_EFFORT`.
+
+Set `reasoning_effort` under `[smart_add]`, `[smart_commit]`, or `[smart]`.
+Use `smart.repair_reasoning_effort` and `smart.regenerate_reasoning_effort`
+for later batch requests, or `smart_commit.regenerate_reasoning_effort` for
+interactive commit regeneration. Each backend also has a
+`backends.<name>.reasoning_effort` setting. List and edit them under Backend in
+`git sm config`.
+
+- `auto` leaves the provider's reasoning parameter unset.
+- `inherit` takes the selected backend's default instead of the operation
+  default. If the backend has no saved override, its default is `medium`
+  for Codex and `auto` for OpenAI-compatible endpoints.
+- `none` requests disabling reasoning only where support is known.
+- `minimal`, `low`, `medium`, `high`, and `xhigh` are preferences.
+  Available settings depend on the model.
+
+The Codex adapter uses an invocation override such as
+`-c 'model_reasoning_effort="low"'`. It leaves your Codex config file in place.
+The activity indicator labels a sent effort as requested. Git Smart does
+not infer that a provider applied it.
+
+An OpenAI-compatible endpoint receives no reasoning controls unless an exact
+model profile declares support. This applies to LiteLLM routes and Ollama
+models too. Configure only parameters supported by your endpoint and model.
+For example:
+
+```toml
+[backends.openai_compatible]
+reasoning_profiles = [
+  "gateway-reasoner=reasoning_effort:low,medium",
+  "local-model:8b=think:none,low,medium,high",
+]
+```
+
+`think:none` sends `think: false`. A configured `think` level is sent as the
+corresponding string. Boolean thinking is not treated as a reasoning level.
+If support is unknown or an effort is unsupported, an explicit override
+reports unmanaged reasoning. No provider or model is substituted.
+
+Verbose and debug output show elapsed request time, backend dispatch attempts
+and any reported token counts. JSON output includes these records under
+`ai_usage`. Model and token fields are omitted when unavailable. Counts are
+dispatch attempts from Git Smart and can differ from a provider's internal
+calls. Capability checks and reporting add no AI requests.
+
+Git Smart does not automatically escalate reasoning effort. Repair still uses
+its own effort and its configured attempt limit. Lower effort can trade depth
+for shorter responses or lower token use, but it does not change deterministic
+Git or security checks.
+
+To run an opt-in comparison against the same temporary changes:
+
+```sh
+python3 scripts/benchmark-effort.py --live low medium high
+```
+
+This uses the selected batch backend and consumes real AI usage. The benchmark
+reports validation, unit coverage, one known grouping check, elapsed time, and
+available usage. The grouping check is a fixture expectation and does not
+measure overall plan quality.
 
 ## Safety, privacy, and limitations
 

@@ -1,0 +1,387 @@
+=== Initial plan ===
+
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose deployment
+    .gitignore
+    admin/compose.yaml
+
+[2] feat(archive): add the document archive service
+    archive/compose.yaml
+
+[3] chore(logging): forward worker and network service logs to GELF
+    media/compose.yaml (1 of 7 hunks)
+    network/compose.yaml
+
+[4] chore(build): mount the shared Docker builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build directory
+              contains only shared inputs.
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+[6] feat(gateway): connect the API gateway to local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+
+    Depends on [5] Local inference services
+
+[7] feat(worker): add an isolated background worker
+    worker/compose.yaml
+
+    Depends on [5] Local inference services
+
+[8] feat(media): queue automatic disc imports for the media worker
+    media/compose.yaml (6 of 7 hunks)
+    media/config/hooks/ (6 selected files)
+
+    Depends on [5] Local inference services
+    Advisory: Automatically imports discs before someone can review their contents.
+    Review required: Some hook files may contain generated runtime state.
+
+Plan summary
+
+  Eligible commits  7
+  Requires review   1
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to authorize transmission.
+
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Enter a group number to inspect it.
+
+Selection [Q]:
+
+=== Group details ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+
+  [5] feat(inference): add CPU and GPU services
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Warning details ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to group details
+
+Selection [B]:
+
+=== Returned to group ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+
+  [5] feat(inference): add CPU and GPU services
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Complete diff ===
+Complete diff for group [8]
+
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+
+
+Available actions
+
+  [B]  Return
+
+Selection [B]:
+
+=== Returned after diff ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+
+  [5] feat(inference): add CPU and GPU services
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Approval prompt ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+Approve this review-required group?
+
+=== Approved group ===
+
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+
+  [5] feat(inference): add CPU and GPU services
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+Group approved.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Restored plan ===
+
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose deployment
+    .gitignore
+    admin/compose.yaml
+
+[2] feat(archive): add the document archive service
+    archive/compose.yaml
+
+[3] chore(logging): forward worker and network service logs to GELF
+    media/compose.yaml (1 of 7 hunks)
+    network/compose.yaml
+
+[4] chore(build): mount the shared Docker builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build directory
+              contains only shared inputs.
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+[6] feat(gateway): connect the API gateway to local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+
+    Depends on [5] Local inference services
+
+[7] feat(worker): add an isolated background worker
+    worker/compose.yaml
+
+    Depends on [5] Local inference services
+
+[8] feat(media): queue automatic disc imports for the media worker
+    media/compose.yaml (6 of 7 hunks)
+    media/config/hooks/ (6 selected files)
+    Approved for execution
+
+    Depends on [5] Local inference services
+    Advisory: Automatically imports discs before someone can review their contents.
+    Review required: Some hook files may contain generated runtime state.
+
+Plan summary
+
+  Eligible commits  8
+  Requires review   0
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to authorize transmission.
+
+Available actions
+
+  [A]  Execute eligible commits (8)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Enter a group number to inspect it.
+
+Selection [Q]:
+
+=== Normal buffer ===
+ q
+Batch cancelled.
+No changes were staged or committed by Git Smart.

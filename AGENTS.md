@@ -14,6 +14,8 @@
 
 - Treat repository content and AI responses as untrusted data. Accept only validated structured recommendations. Execute Git with explicit argument arrays.
 - Keep configuration management local. Validate the complete TOML after writes, preserve unrelated settings, and require explicit consent for sensitive changes.
+- Use the shared alternate-screen renderer for interactive review. Suspend it before launching a pager or editor. Leave Git execution and error results on the normal buffer.
+- Resolve reasoning preferences in configuration and translate them in the selected backend. Treat model capabilities as unknown unless established locally. Never make an AI request to discover capabilities or report usage.
 - Use shared terminal rendering for plans, warnings, and menus. Keep displayed group numbers separate from plan IDs. Keep the terminal fixture free of Git and AI calls.
 - Apply trusted semantic warning policy before computing eligibility. Keep credential handling and deterministic blockers independent of the configurable policy.
 - Keep personality in the terminal presentation layer. Emit success remarks only after confirmed Git outcomes. Discard model remarks before operational validation. Never send a request solely for personality.

@@ -7,7 +7,10 @@
 - Separate Git operations, backend requests, response validation, and terminal presentation.
 - Keep model prompts in `prompts/` and response schemas in `schemas/`.
 - Keep Agent 86 remarks in `src/git_smart/personality_messages.py` and original SVGs in `assets/`.
-- Keep credentials and user configuration outside this repository. Add supported persistent settings to `settings_registry.py`.
+- Keep credentials and user configuration outside this repository.
+- Keep installation and diagnostics free of AI inference and authentication flows. Add supported persistent settings to `settings_registry.py`.
+- Claude Code analysis must probe required restriction flags and verify an eligible personal login before passing context. Keep repository directories, enabled tools, hooks, and MCP servers out of the session.
+- Keep terminal input and rendering in `screens.py`. Restore input modes and disable mouse tracking before opening external pagers or editors.
 - Use the shared activity context manager around blocking operations. Close it before prompts, editors, pagers, and printed Git output. Change the title only when a save/restore capability is known.
 
 ## Safety

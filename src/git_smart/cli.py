@@ -17,15 +17,20 @@ from .config import batch_settings, read_config, reasoning, settings, ui_setting
 from .git import Repo, SmartError, decode
 from .models import SchemaError, validate
 from .personality import MODES, Personality
-from .settings_registry import SETTINGS
+from .settings_registry import BACKENDS, SETTINGS
 from .safety import check_context, safe_path
 from .screens import Screens
+from .setup import doctor
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def parser(action):
-    options = argparse.ArgumentParser(prog="git smart" if action == "batch" else f"git smart-{action}")
+    options = argparse.ArgumentParser(
+        prog="git smart" if action == "batch" else f"git smart-{action}",
+        epilog="Use git sm config to manage settings or git sm doctor to inspect local setup."
+        if action == "batch" else None,
+    )
     for flag, description in {
         "dry-run": "analyze without changing Git state",
         "json": "write structured results to stdout",
@@ -36,7 +41,7 @@ def parser(action):
     if action != "batch":
         options.add_argument("--yes", action="store_true",
                              help="execute the recommended action if there are no warnings")
-    options.add_argument("--backend", choices=["codex", "openai_compatible"])
+    options.add_argument("--backend", choices=BACKENDS)
     options.add_argument("--model")
     options.add_argument("--effort", choices=effort.VALUES, help="reasoning preference for the initial request")
     if action == "batch":
@@ -425,6 +430,8 @@ def smart_commit(repo, args, config, interactive):
 
 
 def main(action):
+    if action == "batch" and sys.argv[1:2] == ["doctor"]:
+        return doctor(sys.argv[2:])
     if action == "batch" and sys.argv[1:2] == ["config"]:
         return config_cli.main(sys.argv[2:])
     options = parser(action)

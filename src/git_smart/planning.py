@@ -6,6 +6,7 @@ import sys
 from .batch import PlanIssue, prepare
 from .git import SmartError
 from .models import SchemaError
+from .settings_registry import BACKENDS
 
 SCHEMA_VERSION = 1
 
@@ -49,7 +50,7 @@ def constrained_schema(schema, unit_ids):
 
 def requested_plan(args, config, context, paths, staged_paths, analyze, catalog, attempts):
     valid = [unit for unit in catalog.visible if unit not in catalog.conflicts]
-    trace(args, "planning", backend=config[0] if config[0] in ("codex", "openai_compatible") else "unknown",
+    trace(args, "planning", backend=config[0] if config[0] in BACKENDS else "unknown",
           supplied_units=list(catalog.visible), valid_units=valid)
     protected = {}
     count = 0

@@ -2,7 +2,7 @@
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from .git import SmartError
@@ -10,7 +10,11 @@ from . import effort
 from .personality import MODES, SOURCES
 from .warning_policy import DEFAULTS, LEVELS
 
-BACKENDS = ("codex", "openai_compatible")
+BACKEND_LABELS = {
+    "codex": "Codex CLI", "claude": "Claude Code CLI", "ollama": "Ollama",
+    "openai_compatible": "OpenAI-compatible API / LiteLLM",
+}
+BACKENDS = tuple(BACKEND_LABELS)
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,15 @@ SETTINGS = {
     "backends.openai_compatible.response_format": Setting(
         str, "json_schema", "Compatible API response format", ("json_schema", "json_object")),
 }
+SETTINGS["backends.claude.command"] = Setting(
+    str, "claude", "Claude Code executable", sensitive=True,
+    authorization="Changes the executable used for Claude Code requests.",
+)
+for field, default in (("base_url", "http://127.0.0.1:11434/v1"),
+                       ("api_key_env", "GIT_SMART_OLLAMA_API_KEY"),
+                       ("response_format", "json_object")):
+    SETTINGS[f"backends.ollama.{field}"] = replace(SETTINGS[f"backends.openai_compatible.{field}"], default=default)
+
 for category, default in DEFAULTS.items():
     SETTINGS[f"smart.warnings.{category}"] = Setting(
         str, default, category.replace("_", " ").capitalize() + " severity", LEVELS,
@@ -111,9 +124,10 @@ SETTINGS["smart_commit.regenerate_reasoning_effort"] = Setting(
 )
 for name in BACKENDS:
     SETTINGS[f"backends.{name}.reasoning_effort"] = Setting(
-        str, "medium" if name == "codex" else "auto", "Backend reasoning effort", effort.VALUES,
+        str, "medium" if name in ("codex", "claude") else "auto", "Backend reasoning effort", effort.VALUES,
     )
-SETTINGS["backends.openai_compatible.reasoning_profiles"] = Setting(list, [], "Model reasoning profiles")
+for name in ("openai_compatible", "ollama"):
+    SETTINGS[f"backends.{name}.reasoning_profiles"] = Setting(list, [], "Model reasoning profiles")
 
 for section in ("smart", "smart_add", "smart_commit"):
     SETTINGS[f"{section}.backend"] = Setting(
@@ -144,9 +158,9 @@ def get_value(config, key):
 
 def validate_setting(key, value):
     value = SETTINGS[key].validate(value)
-    if key == "backends.openai_compatible.reasoning_profiles":
+    if key.endswith(".reasoning_profiles"):
         effort.profiles(value)
-    if key == "backends.openai_compatible.base_url":
+    if key.endswith(".base_url"):
         try:
             url = urlsplit(value)
             if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
@@ -154,7 +168,7 @@ def validate_setting(key, value):
                 raise ValueError
         except ValueError as exc:
             raise SmartError("Use an HTTP(S) endpoint without credentials, query, or fragment.") from exc
-    if key == "backends.openai_compatible.api_key_env" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+    if key.endswith(".api_key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
         raise SmartError("Use an environment variable name for API authentication.")
     if key == "smart.push.remote" and not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", value):
         raise SmartError("Use a Git remote name.")

@@ -24,6 +24,26 @@ cd ~/git/git-smart
 
 The installer links `git-smart-add`, `git-smart-commit`, and `git-smart-batch` into `~/.local/bin`, registers the global aliases `sa`, `sc`, `smart-add`, `smart-commit`, `smart`, and `sm`, and creates the user configuration if it is absent. The links point to this checkout. Keep it at the same location. The installer stops if a destination link or global alias conflicts with an existing one.
 
+On a fresh install, choose a backend and optionally choose Classic output.
+The installer selects one detected CLI automatically when it is the only choice.
+Without a prompt, the detection order is Codex, Claude Code, then Ollama. If
+none is detected, Git Smart installs with Codex selected and setup pending.
+Installation checks executables separately from authentication and connectivity.
+It makes no inference requests and does not install AI tools. Agent 86 uses
+local remarks by default on fresh installs.
+
+```sh
+./install.sh --defaults
+./install.sh --backend claude
+./install.sh --non-interactive --backend ollama --model your-model
+./install.sh --non-interactive --backend openai_compatible --endpoint https://gateway.example/v1 --model your-model
+git sm doctor
+```
+
+Setup options apply to fresh installations. Upgrades preserve existing settings
+and skip the setup questions. Select another provider later through
+`git sm config`. Keep API keys in the backend's credential environment variable.
+
 The aliases use absolute launcher paths through `$HOME`. To run the launchers directly, add `$HOME/.local/bin` to your shell's `PATH` if necessary.
 
 ## Quick start
@@ -154,13 +174,16 @@ manual index review.
 
 Interactive review uses an alternate terminal buffer when both input and output
 are terminals and the terminal type supports it. The normal shell buffer stays
-in place. Enter `+` or `-` to page through long views. The current view reflows
-after a resize. Back returns to the immediate parent, including from a diff,
-editor, or warning detail view. Returning to the plan shows the current
-messages, approvals, skipped groups, and selected order.
+in place. Use the mouse wheel to scroll. Press ↑ or ↓ to move one
+line at a time. Page Up and Page Down move by approximately a viewport. Home
+and End jump to the start and end. The actions and prompt remain available
+while you scroll. Short terminals show shortcut keys and let you press `?`
+to inspect their labels. The view reflows after a resize.
 
-Git Smart suspends its screen while the configured Git pager or editor is open.
-If the pager is `cat` or unavailable, the diff opens in a local paged view.
+Back restores the immediate parent's scroll position and current choices.
+Git Smart suspends screen rendering and mouse tracking while the configured
+Git pager or editor is open. If the pager is `cat` or unavailable, the diff
+opens in the application viewport.
 Navigation makes no AI requests. Once execution starts, progress and results
 remain in the normal terminal buffer.
 
@@ -170,7 +193,7 @@ sessions. Unsupported terminals, `TERM=dumb`, redirected streams, and JSON
 use plain output. Use `--navigation-style append` for a traditional transcript
 or set `ui.navigation_style` with `git sm config set ui.navigation_style append`.
 
-[Captured navigation walkthrough](docs/navigation-capture.txt) · [Rendered screen excerpts](docs/navigation-capture.png)
+[Captured scrolling walkthrough](docs/scrolling-capture.txt) · [ANSI capture](docs/scrolling-capture.ansi)
 
 Run `python3 tests/navigation_demo.py` for a fixture with no AI calls or Git
 operations. Select group 8, inspect its warnings and diff, approve it, and
@@ -448,7 +471,7 @@ XDG user configuration file.
 | `--dry-run` | All | Perform analysis only. Takes precedence over `--yes`. |
 | `--yes` | Both | Execute the recommendation only when there are no warnings and safety checks pass. |
 | `--json` | All | Write one result to stdout. Use `--yes` with add or commit, or `--auto` with batch, to authorize execution. Progress and errors go to stderr. |
-| `--backend NAME` | All | Select `codex` or `openai_compatible`. |
+| `--backend NAME` | All | Select `codex`, `claude`, `ollama`, or `openai_compatible`. |
 | `--model NAME` | All | Set the model for this invocation. |
 | `--allow-sensitive` | All | Permit transmission of content that matches the sensitive path or content checks. Review it first. |
 | `--verbose`, `--debug` | All | Show payload size and path count. Debug also shows the configured size limit. |
@@ -482,7 +505,8 @@ The configuration file is `${XDG_CONFIG_HOME:-$HOME/.config}/git-smart/config.to
 | `smart_add.backend`, `smart_commit.backend` | Backend overrides for each command. |
 | `smart_add.model`, `smart_commit.model` | Model overrides for each command. |
 | `backends.codex.command` | Codex executable. Defaults to `codex`. |
-| `backends.*.model` | Model selected by the backend. Optional for Codex. Required for compatible endpoints. |
+| `backends.claude.command` | Claude Code executable. Defaults to `claude`. |
+| `backends.*.model` | Model selected by the backend. Optional for CLI providers. Required for HTTP endpoints. |
 | `backends.*.timeout` | Request timeout in seconds. Defaults to 120. |
 | `backends.*.retries` | Retries for transport failures, timeouts, and compatible HTTP 429 or 5xx responses. Defaults to zero. |
 | `backends.openai_compatible.base_url` | HTTP(S) endpoint base URL, including any required API path such as `/v1`. |
@@ -505,18 +529,39 @@ The command-line backend and model take precedence over environment variables, t
 
 Authenticate Codex with your usual Codex login, then select `codex`. Git Smart targets Codex CLI 0.174.0. Verify the required flags with `codex exec --help` if you use a different version. The command runs with a separate working directory, read-only sandboxing, no approval prompts, shell tools disabled, user config and rules ignored, and ephemeral session mode. Codex receives the collected analysis data through stdin and can send it to its hosted provider.
 
+### Claude Code CLI
+
+Select `claude` to use an existing personal Claude Code login on Linux or WSL.
+Run `claude auth login` if you need to sign in. The executable must expose the
+flags for restricted print mode and structured JSON. Git Smart checks these
+locally and verifies the login type before sending context. Sessions use an
+empty temporary directory, tool and MCP restrictions, no project or user
+settings sources, disabled hooks and skills, and no session persistence.
+Git Smart declines detected managed policy and logins it cannot verify as
+personal. The CLI restrictions control model access and do not replace OS
+isolation of the installed executable.
+
+```sh
+git sm config set general.backend claude
+git sc --backend claude --effort low
+```
+
+Optional settings include `backends.claude.command`,
+`backends.claude.model`, and `backends.claude.reasoning_effort`.
+For supported flags, see the [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
+
 ### Ollama
 
-Use the compatible backend with your Ollama host and a model that is installed on that host.
+Select `ollama` and set a model installed on the host. The default endpoint
+is `http://127.0.0.1:11434/v1`. During interactive setup, Git Smart can list
+installed models on a loopback endpoint through Ollama's model metadata API.
 
 ```toml
 [general]
-backend = "openai_compatible"
+backend = "ollama"
 
-[backends.openai_compatible]
-base_url = "http://localhost:11434/v1"
+[backends.ollama]
 model = "your-ollama-model"
-response_format = "json_object"
 ```
 
 ### LiteLLM and other compatible endpoints
@@ -538,10 +583,10 @@ For another service, use that service's chat completions base URL. Change `respo
 
 ## Reasoning effort
 
-Git Smart passes Codex an explicit request preference by default. These are
+Git Smart supplies a reasoning preference to Codex and to Claude Code when its CLI exposes `--effort`. Claude Code accepts requests for `low`, `medium`, `high`, and `xhigh` through Git Smart. Actual model support can vary. The HTTP backends omit reasoning parameters without a compatible model profile. These are
 Git Smart defaults:
 
-| Operation | Codex default |
+| Operation | CLI backend default |
 | --- | --- |
 | Smart add | `medium` |
 | Smart commit | `low` |
@@ -647,7 +692,7 @@ measure overall plan quality.
 - **No manual entry.** Use `git sa -h`, `git sc -h`, or run the launcher directly with `--help`.
 - **No staged changes.** Use `git sa` or stage some files with native Git.
 - **Stale analysis or locked index.** Let the other Git operation finish and rerun the command.
-- **Backend unavailable.** Verify Codex authentication or check the compatible endpoint, token, model, and JSON format. Use `--debug` for redacted size diagnostics.
+- **Backend unavailable.** Run `git sm doctor` to check local setup. Verify the CLI login or check the HTTP endpoint, token, model, and JSON format. Use `--debug` for redacted size diagnostics.
 - **Sensitive content withheld.** Review the repository-relative paths and any other sources listed below the error. If you decide the provider may receive the material, rerun with `--allow-sensitive`.
 
 ## Update or uninstall
@@ -667,7 +712,7 @@ sh -n uninstall.sh
 git diff --check
 ```
 
-The tests use temporary repositories, homes, and bare remotes. They use mocked backends and make no AI requests. To see the interactive test transcript, run:
+See the [captured installer walkthrough](docs/install-capture.txt) for a fresh install, a narrow terminal, and an upgrade. The [ANSI capture](docs/install-capture.ansi) retains the terminal colors. The tests use temporary repositories, homes, and bare remotes. They use mocked backends and make no AI requests. To see the interactive test transcript, run:
 
 ```sh
 GIT_SMART_SHOW_DEMO=1 python3 -m unittest discover -s tests -v

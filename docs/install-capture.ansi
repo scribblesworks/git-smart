@@ -1,0 +1,103 @@
+=== Fresh install · 80 columns ===
+[1mgit-smart[0m
+[2mTaking the KAOS out of your working tree.[0m
+
+[1mChecking environment[0m
+
+[32m  ✓ [0mPython available
+[32m  ✓ [0mGit available
+[32m  ✓ [0mCodex CLI detected (authentication unknown)
+[32m  ✓ [0mClaude Code CLI detected (authentication unknown)
+  · [2mOllama executable not detected[0m
+
+[1mChoose your AI backend[0m
+
+[1m  [1]  [0mCodex CLI (recommended)
+[1m  [2]  [0mClaude Code CLI
+[1m  [3]  [0mOllama
+[1m  [4]  [0mOpenAI-compatible API / LiteLLM
+
+Selection [1]: 2
+  Selected backend: Claude Code CLI
+
+[1mPersonality[0m
+
+[1m  [1]  [0mAgent 86 — occasional Get Smart humor
+[1m  [2]  [0mClassic — straightforward output
+
+Selection [1]: 2
+
+[1mInstalling git-smart[0m
+
+[32m  ✓ [0mApplication installed
+[32m  ✓ [0mConfiguration saved
+[32m  ✓ [0mGit aliases registered
+
+[1mInstallation complete.[0m
+
+  git sa        Intelligently stage changes
+  git sc        Generate a commit message
+  git sm        Plan and execute commits
+  git sm config Manage settings
+Add /tmp/<fixture-home>/.local/bin to PATH to run launchers directly.
+If needed, sign in with claude auth login.
+
+
+=== Upgrade · redirected output ===
+git-smart
+Taking the KAOS out of your working tree.
+
+Updating git-smart
+
+  ✓ Application installed
+  ✓ Existing configuration preserved
+  ✓ Git aliases registered
+
+Installation complete.
+
+  git sa        Intelligently stage changes
+  git sc        Generate a commit message
+  git sm        Plan and execute commits
+  git sm config Manage settings
+Add /tmp/<fixture-home>/.local/bin to PATH to run launchers directly.
+
+
+=== Single CLI · 43 columns · NO_COLOR ===
+git-smart
+Taking the KAOS out of your working tree.
+
+Checking environment
+
+  ✓ Python available
+  ✓ Git available
+  · Codex CLI executable not detected
+  ✓ Claude Code CLI detected
+    (authentication unknown)
+  · Ollama executable not detected
+  Selected backend: Claude Code CLI
+
+Personality
+
+  [1]  Agent 86 — occasional Get Smart
+       humor
+  [2]  Classic — straightforward output
+
+Selection [1]:
+
+Installing git-smart
+
+  ✓ Application installed
+  ✓ Configuration saved
+  ✓ Git aliases registered
+
+Installation complete.
+
+  git sa        Intelligently stage changes
+  git sc        Generate a commit message
+  git sm        Plan and execute commits
+  git sm config Manage settings
+Add /tmp/<fixture-home>/.local/bin to PATH to
+run launchers directly.
+If needed, sign in with claude auth login.
+
+Agent 86 reporting for duty.

@@ -9,6 +9,20 @@ command = "codex"
 timeout = 120
 retries = 0
 
+[backends.claude]
+command = "claude"
+# model = "sonnet"
+# reasoning_effort = "medium"
+timeout = 120
+retries = 0
+
+[backends.ollama]
+base_url = "http://127.0.0.1:11434/v1"
+# model = "your-local-model"
+api_key_env = "GIT_SMART_OLLAMA_API_KEY"
+response_format = "json_object"
+# reasoning_profiles = ["your-local-model=think:none,low,medium"]
+
 [backends.openai_compatible]
 base_url = "http://localhost:11434/v1"
 model = "configured-model"
@@ -53,7 +67,7 @@ allow_existing_unpublished_commits = false
 
 [ui]
 personality = "agent86"         # agent86, classic, silent
-personality_source = "hybrid"  # hybrid, local, ai
+personality_source = "local"  # hybrid, local, ai
 personality_frequency = "normal"  # subtle, normal, frequent
 spinner = true
 terminal_title = true

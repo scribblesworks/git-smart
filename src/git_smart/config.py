@@ -99,4 +99,4 @@ def reasoning(config, backend, operation, args, *, batch_regeneration=False):
         return value, explicit
     if backend_source == "user configuration":
         return (SETTINGS[backend_key].default if default == "inherit" else default), default not in ("auto", "inherit")
-    return effort.DEFAULTS[operation] if backend == "codex" else "auto", False
+    return effort.DEFAULTS[operation] if backend in ("codex", "claude") else "auto", False

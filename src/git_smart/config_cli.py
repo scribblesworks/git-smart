@@ -13,7 +13,7 @@ from .config import config_path, effective, parse_config, settings
 from .git import SmartError
 from .screens import Screens
 from .safety import contains_secret
-from .settings_registry import SETTINGS, persistent, validate_setting
+from .settings_registry import BACKEND_LABELS, SETTINGS, persistent, validate_setting
 
 MENU = {
     "appearance": ("ui.",),
@@ -181,7 +181,7 @@ def menu(path):
                 if notice:
                     out.text(notice)
 
-            choice = screens.ask(render, "Selection [Q]: ", "q").lower()
+            choice = screens.ask(render, "Selection [Q]: ", "q", key=section).lower()
             notice = ""
             if choice == "q":
                 return
@@ -201,17 +201,20 @@ def menu(path):
                     else:
                         choices = reasoning_choices(config, key)
                         reasoning = key.endswith("reasoning_effort")
+                        backend_choice = key.endswith(".backend")
+                        numbered = reasoning or backend_choice
                         def setting_view(out):
                             out.heading(setting.label)
                             out.text(f"Current saved value: {formatted(inspection(config, key)['persistent_value'])}")
-                            if reasoning:
+                            if numbered:
                                 for number, option in enumerate(choices, 1):
-                                    out.text(option, prefix=f"[{number}] ")
+                                    out.text(BACKEND_LABELS.get(option, option), prefix=f"[{number}] ")
+                            if reasoning:
                                 out.text("Higher effort can increase latency and token usage. Model support can vary.")
-                            elif choices:
+                            elif choices and not numbered:
                                 out.text("Choices: " + ", ".join(choices))
-                        value = screens.ask(setting_view, "New value [leave blank to cancel]: ", "")
-                        if reasoning and len(value) < 3 and value.isdecimal() and 1 <= int(value) <= len(choices):
+                        value = screens.ask(setting_view, "New value [leave blank to cancel]: ", "", key=key)
+                        if numbered and len(value) < 3 and value.isdecimal() and 1 <= int(value) <= len(choices):
                             value = choices[int(value) - 1]
                         if value and value.lower() != "q":
                             with screens.suspended():

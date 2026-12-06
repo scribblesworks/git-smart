@@ -237,12 +237,29 @@ class GitSmartTest(unittest.TestCase):
         result = self.cli("add", "--dry-run", "--debug", code=2)
         self.assertFalse(self.capture.exists())
         self.assertNotIn("demonstration-only", result.stdout + result.stderr)
+        self.assertIn("\n  '.env'\n", result.stderr)
         self.cli("add", "--dry-run", "--allow-sensitive")
         self.assertTrue(self.capture.exists())
         (self.work / ".env").unlink()
         self.capture.unlink()
         self.write("sample.py", 'token = "test_secret_12345"')
-        self.cli("add", "--dry-run", code=2)
+        result = self.cli("add", "--dry-run", code=2)
+        self.assertIn("\n  'sample.py'\n", result.stderr)
+        self.assertNotIn("test_secret_12345", result.stderr)
+        self.assertFalse(self.capture.exists())
+
+    def test_sensitive_staged_diff_reports_only_flagged_path(self):
+        self.seed({"src/old config": 'token = "fixture_secret_12345"\n',
+                   "src/regular": "old\n"})
+        self.write("src/old config", "use_environment = True\n")
+        self.write("src/regular", "new\n")
+        self.git("add", ".")
+        self.write("src/unstaged", "another change\n")
+        for action in ("add", "commit"):
+            result = self.cli(action, "--json", code=2)
+            self.assertIn("\n  'src/old config'\n", result.stderr)
+            self.assertNotIn("src/regular", result.stderr)
+            self.assertNotIn("fixture_secret_12345", result.stdout + result.stderr)
         self.assertFalse(self.capture.exists())
 
     def test_commit_initial_staged_only_and_amend(self):

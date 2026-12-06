@@ -184,7 +184,7 @@ For another service, use that service's chat completions base URL. Change `respo
 - **No staged changes.** Use `git sa` or stage some files with native Git.
 - **Stale analysis or locked index.** Let the other Git operation finish and rerun the command.
 - **Backend unavailable.** Verify Codex authentication or check the compatible endpoint, token, model, and JSON format. Use `--debug` for redacted size diagnostics.
-- **Sensitive content withheld.** Review the files locally. If you decide the provider may receive the material, rerun with `--allow-sensitive`.
+- **Sensitive content withheld.** Review the repository-relative paths and any other sources listed below the error. If you decide the provider may receive the material, rerun with `--allow-sensitive`.
 
 ## Update or uninstall
 

@@ -28,13 +28,47 @@ def contains_secret(value):
     return False
 
 
-def check_context(payload, paths, limit, exclusions, allow_sensitive):
+def check_context(payload, paths, staged_paths, limit, exclusions, allow_sensitive):
     if limit < 1 or len(payload.encode("utf-8")) > limit:
         raise SmartError("Complete analysis exceeds the context limit. Narrow the work with native Git or increase the limit.")
-    blocked_path = any(
-        fnmatch.fnmatchcase(value, pattern)
-        for path in paths for value in (path, path.rsplit("/", 1)[-1])
-        for pattern in (*SENSITIVE_PATHS, *exclusions)
-    )
-    if not allow_sensitive and (blocked_path or contains_secret(json.loads(payload))):
-        raise SmartError("Potentially sensitive input withheld. Review locally before using --allow-sensitive.")
+    if allow_sensitive:
+        return
+
+    data = json.loads(payload)
+    context = data["untrusted_repository_data"]
+    patterns = (*SENSITIVE_PATHS, *exclusions)
+    flagged = {
+        path for path in paths
+        if contains_secret(path) or any(
+            fnmatch.fnmatchcase(value, pattern)
+            for value in (path, path.rsplit("/", 1)[-1]) for pattern in patterns
+        )
+    }
+    flagged.update(unit["path"] for unit in context.get("units", ()) if contains_secret(unit))
+
+    # Git emits these file sections and the NUL-delimited name list in the
+    # same order. Read names from the list so Git's patch quoting is irrelevant.
+    staged_diff = context["staged_diff"]
+    sections = re.split(r"(?m)(?=^diff --git )", staged_diff)[1:]
+    sources = []
+    if contains_secret(staged_diff):
+        if len(sections) == len(staged_paths) and sections:
+            flagged.update(path for path, section in zip(staged_paths, sections)
+                           if contains_secret(section))
+        else:
+            sources.append("Staged diff (file could not be identified)")
+    for value, label in (
+        (context.get("recent_subjects"), "Recent commit subjects"),
+        (context.get("starting_paths"), "Starting paths"),
+        (data["user_guidance"], "Regeneration guidance"),
+    ):
+        if contains_secret(value):
+            sources.append(label)
+
+    if flagged or sources or contains_secret(data):
+        details = [f"  {ascii(SECRET.sub('[REDACTED]', path))}" for path in sorted(flagged)]
+        details.extend(f"  {source}" for source in sources)
+        raise SmartError("\n".join([
+            "Potentially sensitive input withheld. Review locally before using --allow-sensitive.",
+            *details,
+        ]))

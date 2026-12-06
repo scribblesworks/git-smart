@@ -41,13 +41,14 @@ def parser(action):
     return options
 
 
-def analyze(action, args, config, context, paths, interactive, guidance=""):
+def analyze(action, args, config, context, paths, interactive, guidance="", *, staged_paths=None):
     name, options, limit, exclusions = config
     schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
     instruction = (ROOT / "prompts" / f"smart-{action}.md").read_text()
     payload = json.dumps({"user_guidance": guidance, "untrusted_repository_data": context},
                          ensure_ascii=True)
-    check_context(payload, paths, limit, exclusions, args.allow_sensitive)
+    check_context(payload, paths, paths if staged_paths is None else staged_paths,
+                  limit, exclusions, args.allow_sensitive)
     if args.allow_sensitive:
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
     print(f"Analyzing {'working tree and index' if action == 'add' else 'staged changes'} ({name})…",
@@ -147,7 +148,8 @@ def smart_add(repo, args, config, interactive):
             report(args, {"status": "empty"}, "No unstaged changes to analyze.")
             return 1
         paths = [*plan.staged_paths, *(unit.path for unit in plan.units)]
-        result = analyze("add", args, config, plan.context(seeds), paths, interactive)
+        result = analyze("add", args, config, plan.context(seeds), paths, interactive,
+                         staged_paths=plan.staged_paths)
         groups = staging.select_groups(result, plan.units)
         recommended = result["recommended"]
         warnings = list(result["warnings"])

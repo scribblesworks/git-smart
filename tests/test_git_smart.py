@@ -262,6 +262,26 @@ class GitSmartTest(unittest.TestCase):
             self.assertNotIn("fixture_secret_12345", result.stdout + result.stderr)
         self.assertFalse(self.capture.exists())
 
+    def test_add_excludes_literal_paths_from_backend_and_staging(self):
+        self.seed({"private[1]/staged": "old\n", "private[1]/tracked": "old\n",
+                   "private1/source": "old\n"})
+        self.write("private[1]/staged", 'token = "fixture_excluded_12345"\n')
+        self.git("add", "private[1]/staged")
+        self.write("private[1]/tracked", "excluded tracked edit\n")
+        self.write("private[1]/.env", "excluded untracked content")
+        self.write("another/.env", "also excluded")
+        self.write("private1/source", "included tracked edit\n")
+        self.cli("add", "--exclude", "private[1]/", "--exclude", "another", "--yes")
+        sent = self.capture.read_text()
+        self.assertIn("included tracked edit", sent)
+        self.assertNotIn("private[1]", sent)
+        self.assertNotIn("another", sent)
+        self.assertNotIn("fixture_excluded_12345", sent)
+        self.assertEqual(self.git("diff", "--cached", "--name-only", "-z"),
+                         b"private1/source\0private[1]/staged\0")
+        self.assertEqual(self.git("diff", "--name-only", "-z"), b"private[1]/tracked\0")
+        self.cli("add", "--exclude", ".", "--dry-run", code=1)
+
     def test_commit_initial_staged_only_and_amend(self):
         self.cli("commit", "--json", code=1)
         self.write("auth.py", "retain_session = True\n")

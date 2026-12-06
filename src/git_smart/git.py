@@ -9,12 +9,17 @@ class SmartError(Exception):
     """An error safe to display to the user."""
 
 
-def run_git(args, *, cwd=None, data=None, index=None, check=True):
+def run_git(args, *, cwd=None, data=None, index=None, check=True, literal=True):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     if index is not None:
         env["GIT_INDEX_FILE"] = os.fspath(index)
+    if not literal:
+        for key in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+                    "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            env.pop(key, None)
+    pathspec_options = ["--literal-pathspecs"] if literal else []
     result = subprocess.run(
-        ["git", "--literal-pathspecs", *args], cwd=cwd, env=env,
+        ["git", *pathspec_options, *args], cwd=cwd, env=env,
         input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if check and result.returncode:
@@ -52,16 +57,16 @@ class Repo:
         if self.git("ls-files", "--unmerged", "-z"):
             raise SmartError("Resolve index conflicts first.")
 
-    def diff(self, *args):
+    def diff(self, *args, **kwargs):
         return self.git(
             "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false",
             "diff", "--no-ext-diff", "--no-textconv", "--no-color",
             "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
-            "--ignore-submodules=none", *args,
+            "--ignore-submodules=none", *args, **kwargs,
         )
 
-    def paths(self, *args):
-        return [os.fsdecode(path) for path in self.git(*args).split(b"\0") if path]
+    def paths(self, *args, **kwargs):
+        return [os.fsdecode(path) for path in self.git(*args, **kwargs).split(b"\0") if path]
 
 
 def decode(data):

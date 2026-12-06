@@ -38,6 +38,18 @@ git sa --yes
 git sc --yes
 ```
 
+To handle a directory separately, exclude it from smart add:
+
+```sh
+git sa --exclude path/to/directory
+```
+
+Repeat `--exclude` for multiple paths. Paths are literal and relative to the
+current directory. Git Smart omits matching staged, unstaged, and untracked
+changes from analysis and leaves existing index entries in place. Check the
+index before a later commit because previously staged files are still staged
+and can be included by `git sc`.
+
 ### Review a staging group
 
 Smart add collects staged changes, unstaged tracked patches, and untracked files that Git does not ignore. With staged changes present, it asks the model to find complementary work. Starting paths are relative to the current directory. They guide the analysis and can lead to recommendations outside those paths.
@@ -96,6 +108,7 @@ The command uses native Git commit behavior for authorship, hooks, and signing. 
 | `[PATH ...]` | Add | Give the model starting paths. The full eligible change set remains in scope. |
 | `--all` | Add | Show details for every group. All groups are selectable by number by default. |
 | `--interactive` | Add | Open the unit selector before approval. |
+| `--exclude PATH` | Add | Skip a literal file or directory in analysis and staging. Repeat for multiple paths. |
 | `--amend` | Commit | Explicitly amend HEAD. |
 
 `--all` and `--interactive` cannot be used with `--yes`. Without an interactive terminal, the default is analysis only. Exit status is `0` for successful analysis or execution, `1` for no eligible work, `2` for an error, and `130` for cancellation.

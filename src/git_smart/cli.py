@@ -35,6 +35,8 @@ def parser(action):
     if action == "add":
         options.add_argument("--all", action="store_true", help="show all groups for selection")
         options.add_argument("--interactive", action="store_true", help="open unit selection before approval")
+        options.add_argument("--exclude", action="append", default=[], metavar="PATH",
+                             help="skip a file or directory in analysis and staging (repeatable)")
         options.add_argument("paths", nargs="*", help="starting paths relative to the current directory")
     else:
         options.add_argument("--amend", action="store_true", help="amend HEAD explicitly")
@@ -135,15 +137,17 @@ def pick_units(repo, plan, ids):
 
 def smart_add(repo, args, config, interactive):
     limit = config[2]
-    seeds = []
-    for path in args.paths:
-        origin = repo.root / os.environ["GIT_PREFIX"] if "GIT_PREFIX" in os.environ else Path.cwd()
-        seed = os.path.relpath(origin / path, repo.root)
-        if seed == ".." or seed.startswith("../"):
-            raise SmartError("Starting paths must be inside the repository.")
-        seeds.append(seed)
+    origin = repo.root / os.environ["GIT_PREFIX"] if "GIT_PREFIX" in os.environ else Path.cwd()
+    seeds = [os.path.relpath(origin / path, repo.root) for path in args.paths]
+    excluded = tuple(dict.fromkeys(os.path.relpath(origin / path, repo.root)
+                                   for path in args.exclude))
+    if any(path == ".." or path.startswith("../") for path in (*seeds, *excluded)):
+        raise SmartError("Starting and excluded paths must be inside the repository.")
+    seeds = [seed for seed in seeds if not any(
+        path == "." or seed == path or seed.startswith(path + "/") for path in excluded
+    )]
     while True:
-        plan = staging.StagePlan.capture(repo, limit)
+        plan = staging.StagePlan.capture(repo, limit, excluded)
         if not plan.units:
             report(args, {"status": "empty"}, "No unstaged changes to analyze.")
             return 1

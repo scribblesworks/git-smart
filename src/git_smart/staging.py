@@ -81,18 +81,27 @@ class StagePlan:
     staged: bytes
     staged_paths: tuple[str, ...]
     units: tuple[Unit, ...]
+    excluded: tuple[str, ...]
 
     @classmethod
-    def capture(cls, repo, limit):
+    def capture(cls, repo, limit, excluded=()):
         repo.check_state()
         index = repo.index_bytes()
         head = repo.revision("HEAD")
-        staged = repo.diff("--cached", "--patch", "--submodule=short", "--")
+        # Construct Git pathspecs ourselves. User paths stay literal.
+        scope = ["--", *(
+            ":(exclude,glob,top)**" if path == "." else f":(exclude,literal,top){path}"
+            for path in excluded
+        )]
+        options = {"literal": not excluded}
+        staged = repo.diff("--cached", "--patch", "--submodule=short", *scope, **options)
         staged_paths = tuple(os.fsdecode(path) for path in repo.diff(
-            "--cached", "--name-only", "-z", "--"
+            "--cached", "--name-only", "-z", *scope, **options
         ).split(b"\0") if path)
-        tracked = repo.paths("diff-files", "--name-only", "-z", "--ignore-submodules=none", "--")
-        untracked = repo.paths("ls-files", "--others", "--exclude-standard", "-z")
+        tracked = repo.paths("diff-files", "--name-only", "-z", "--ignore-submodules=none",
+                             *scope, **options)
+        untracked = repo.paths("ls-files", "--others", "--exclude-standard", "-z",
+                               *scope, **options)
         units = []
         try:
             for path in sorted(set(tracked)):
@@ -103,7 +112,7 @@ class StagePlan:
             raise SmartError("Working-tree path changed or could not be read. Reanalyze.") from exc
         if index != repo.index_bytes() or head != repo.revision("HEAD"):
             raise SmartError("Repository changed during analysis. Reanalyze.")
-        return cls(head, index, staged, staged_paths, tuple(units))
+        return cls(head, index, staged, staged_paths, tuple(units), excluded)
 
     def context(self, seeds):
         return {
@@ -159,7 +168,7 @@ def stage(repo, plan, ids, limit):
     units = [unit for unit in plan.units if unit.id in ids]
     if not units or {unit.id for unit in units} != set(ids):
         raise SmartError("Select valid staging units first.")
-    if StagePlan.capture(repo, limit) != plan:
+    if StagePlan.capture(repo, limit, plan.excluded) != plan:
         raise SmartError("Repository changed since analysis. Reanalyze.")
     patch = selected_patch(units)
     with TemporaryDirectory(prefix="git-smart-index-", dir=repo.index.parent) as directory:
@@ -195,7 +204,7 @@ def stage(repo, plan, ids, limit):
                 stream.write(index.read_bytes())
                 stream.flush()
                 os.fsync(stream.fileno())
-            if StagePlan.capture(repo, limit) != plan:
+            if StagePlan.capture(repo, limit, plan.excluded) != plan:
                 raise SmartError("Repository changed during staging. Reanalyze.")
             os.replace(lock, repo.index)
         except BaseException:

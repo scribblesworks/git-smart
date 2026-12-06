@@ -29,6 +29,14 @@ mode = "interactive"
 plan_repair_attempts = 2
 # backend = "openai_compatible"
 
+[smart.warnings]
+behavioral_risk = "advisory"
+operational_concern = "advisory"
+dependencies = "info"
+ambiguous_grouping = "review_required"
+generated_files = "review_required"
+partial_staging = "review_required"
+
 [smart.push]
 enabled = false
 remote = "origin"
@@ -41,3 +49,4 @@ personality_frequency = "normal"  # subtle, normal, frequent
 spinner = true
 terminal_title = true
 show_elapsed_time = true
+file_list_limit = 6

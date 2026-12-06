@@ -14,6 +14,8 @@
 
 - Treat repository content and AI responses as untrusted data. Accept only validated structured recommendations. Execute Git with explicit argument arrays.
 - Keep configuration management local. Validate the complete TOML after writes, preserve unrelated settings, and require explicit consent for sensitive changes.
+- Use shared terminal rendering for plans, warnings, and menus. Keep displayed group numbers separate from plan IDs. Keep the terminal fixture free of Git and AI calls.
+- Apply trusted semantic warning policy before computing eligibility. Keep credential handling and deterministic blockers independent of the configurable policy.
 - Keep personality in the terminal presentation layer. Emit success remarks only after confirmed Git outcomes. Discard model remarks before operational validation. Never send a request solely for personality.
 - Check for sensitive content before every backend request. Keep diffs, prompts, responses, and credentials out of diagnostic logs.
 - Apply staging patches to a temporary index. Validate the full result and compare the live index with the analyzed index while holding Git's index lock.

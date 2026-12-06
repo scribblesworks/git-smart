@@ -69,7 +69,7 @@ Example from a temporary repository with a mocked backend:
 
 ```text
 Analyzing working tree and index (codex)…
-Found 2 logical change group(s).
+2 logical change groups
 
 [1] Add session retention (recommended)
   ~ 'auth.py' (1 of 2 hunks)
@@ -84,7 +84,7 @@ Stage these units? [y/N]: y
 Staged 1 unit(s). 0 full file(s), 1 partial hunk(s).
 ```
 
-Select a group by number, or press Enter to select the recommendation. Use `D` to preview the selection and `H` to review or toggle individual units. In the unit menu, enter a number to toggle a unit or `D number` to inspect it. Use `R` to read current changes and request a new analysis. Only the approved selection is staged.
+Select a group by number. Press Enter to cancel. Use `D` to preview the selection and `H` to review or toggle individual units. In the unit menu, enter a number to toggle a unit or `D number` to inspect it. Use `R` to read current changes and request a new analysis. Only the approved selection is staged.
 
 Git Smart uses zero-context Git hunks to separate edits that have unchanged lines between them. Adjacent or overlapping edits can form one hunk. If the model flags a mixed hunk, you can select the whole hunk, leave it unstaged, or cancel and use `git add -p` for manual review. Git Smart handles binary changes, deletions, mode changes, symlinks, and untracked files as whole-file units. A rename can appear as a deletion and an addition. Review both sides before staging.
 
@@ -99,7 +99,15 @@ fix(auth): preserve sessions during refresh
 
 Keep the session available while the token refreshes.
 
-[Y] Commit  [E] Edit  [R] Regenerate  [D] Diff  [Q] Cancel:
+Available actions
+
+  [Y]  Commit
+  [E]  Edit commit message
+  [R]  Regenerate message
+  [D]  Inspect diff
+  [Q]  Cancel
+
+Selection [Q]:
 ```
 
 The command uses native Git commit behavior for authorship, hooks, and signing. The generated message supplies the commit text, so Git's template is skipped. `--amend` compares the index with the previous commit's parent and warns if a local remote-tracking ref contains HEAD. Remote-tracking refs reflect the last fetch. Git Smart does not contact Git remotes.
@@ -118,24 +126,23 @@ git sm --auto --exclude litellm/
 
 Git Smart uses one planning request for the eligible changes and provisional
 commit messages. The plan lists dependencies, files, and staging units. In
-the approval menu, use `A` to execute eligible groups, `I` to approve groups
-individually, or `S 2 1` to select and order groups while preserving prerequisites.
-Use `D 2` to inspect the second group's diff and warnings, `E 2` to edit its
-message, `R` to reanalyze, or `Q` to cancel. Use `--verbose` to show warning
-details in the initial plan.
+the approval menu, enter a group number to inspect its files, hunks, or
+warnings. Use `I` for individual approval, `S` to select and reorder groups,
+or `A` to execute the currently eligible selection. Prerequisites keep their
+original display numbers when the execution order changes. Use `W` to review
+warnings, `D` to inspect a diff, `E` to edit a message, `R` to reanalyze, or
+`Q` to cancel. Enter also cancels at the main prompt.
 
-For example, the plan can split independent changes in the same file:
+Large groups show selected directory counts or a shortened list.
+Group inspection and `--verbose` show the full list. Set
+`ui.file_list_limit` with `git sm config set ui.file_list_limit 8` or
+override it with `--file-list-limit 8`. A rename can appear as a deletion
+and an addition because the planner works from Git's staging units.
 
-```text
-Analyzing working tree and preparing commit plan (codex)…
+[Rendered eight-group plan](docs/terminal-demo.png) · [ANSI terminal capture](docs/terminal-demo.ansi)
 
-Found 2 logical change group(s).
-[1] fix(auth): preserve sessions during refresh
-    'auth.py' (1 of 2 hunks)
-[2] chore(logging): simplify diagnostics
-    'auth.py' (1 of 2 hunks)
-2 group(s) without review-required warnings.
-```
+Reproduce the fixture in any terminal with `python3 tests/terminal_demo.py`.
+It needs no Git repository or AI request.
 
 In automatic mode, Git Smart skips review-required groups and their dependents.
 An existing staged diff can belong to the first commit only. If the batch
@@ -145,18 +152,35 @@ manual index review.
 
 ### Warnings
 
-| Severity | Batch behavior |
+| Terminal label | Batch behavior |
 | --- | --- |
-| `INFO` | Gives context. |
-| `ADVISORY` | Explains a concern and permits automatic execution. |
-| `REVIEW_REQUIRED` | Requires explicit approval through individual or selected-group review. |
-| `BLOCKING` | Identifies a deterministic restriction. The model and approval menu cannot override it. |
+| Info | Gives context. |
+| Advisory | Explains a concern and permits execution. |
+| Review required | The group stays unstaged unless explicitly approved. |
+| Blocked | Fix the underlying issue before execution. |
 
-Warnings have codes, categories, and any applicable group and unit IDs.
-A sensitive unstaged path can be withheld while independent paths are
-processed locally. A sensitive staged diff or a sensitive commit subject can
-block the planning request. Use only trusted providers and review what you
-authorize with `--allow-sensitive`.
+Behavioral risks and operational concerns are advisory by default. A real
+prerequisite affects execution order. Speculative relationships are
+informational by default. Ambiguous groups, partial staging limitations, and
+possible runtime files require review. Change these semantic defaults under
+`[smart.warnings]`, for example:
+
+```sh
+git sm config set smart.warnings.behavioral_risk review_required
+git sm config set smart.warnings.generated_files advisory
+```
+
+The supported values are `info`, `advisory`, and `review_required`.
+JSON retains stable warning codes and severity values. Configuring a semantic
+warning does not change the rules for sensitive content, repository state,
+patch validation, or publication.
+
+The plan distinguishes sensitive filename matches from possible credential
+patterns. A filename match alone is a precaution. Common templates such as
+`.env.example` remain covered. Withheld paths are omitted from the request
+and plan. Inspect them locally and use `--allow-sensitive` only if you intend
+to send the affected context to the backend. Approving a group in the warning
+menu does not authorize transmitting withheld content.
 
 ### Rejected plans
 
@@ -314,7 +338,7 @@ During a long operation Git Smart shows the current phase, elapsed time,
 and the backend and timeout for an AI request. Batch commit positions refer
 to the selected plan. Repair and transport retry counts come from the
 operation in progress. These indicators do not estimate completion or
-describe model reasoning. Agent 86 activity labels are local.
+describe model reasoning. Progress labels use the same operational language in every personality mode.
 
 ```sh
 git sm --spinner --no-title
@@ -372,7 +396,7 @@ git sm config edit
 
 Use `git smart config` or `git sm config` from any directory. These commands
 work locally without an AI backend. The interactive menu covers appearance,
-backend, automatic execution, and publication. `list` and `get` can emit JSON
+backend, automatic execution, publication, and warning policy. `list` and `get` can emit JSON
 and identify saved, default, and environment values. Sensitive values are
 redacted.
 

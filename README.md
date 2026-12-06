@@ -13,6 +13,15 @@ Use `git sa` to stage related files or hunks, `git sc` to write a Conventional
 Commit message, and `git sm` to plan and optionally publish commits. Use
 `git sr` to review tracked repository content and apply selected repairs. Interactive approval is the default.
 
+## Contents
+
+- **Get started** · [Install](#install) · [Quick start](#quick-start)
+- **Review and improve a repository** · [Repository review](#review-a-repository) · [Inspect and apply fixes](#inspect-and-apply-fixes) · [Privacy and history](#local-privacy-and-historical-scope)
+- **Stage, commit, and publish** · [Review a staging group](#review-a-staging-group) · [Review a commit message](#review-a-commit-message) · [Plan a batch](#plan-a-batch-with-git-smart) · [Publish after a batch](#publish-after-a-batch)
+- **Save and recover work** · [Saved repository reviews](#save-and-resume-a-repository-review) · [Cached analysis and saved reviews](#cached-analysis-and-saved-reviews) · [Recover a saved execution](#recover-a-saved-execution)
+- **Configure Git Smart** · [User configuration](#manage-user-configuration) · [Backends](#configure-a-backend) · [Reasoning effort](#reasoning-effort) · [Command reference](#command-reference)
+- **Operate and maintain** · [Safety and limitations](#safety-privacy-and-limitations) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall) · [Develop and test](#develop-and-test)
+
 ## Install
 
 Git Smart requires Git 2.34 or later and Python 3.11 or later. It runs on Linux and WSL. The installer uses the Python standard library and needs no package manager or root access.

@@ -65,8 +65,14 @@ def message(response):
     parts = [f"{header}: {subject}"]
     if response["body"].strip():
         parts.append(response["body"].strip())
+    footers = list(response["footers"])
+    if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*: \S[^\n]*", item)
+           or item.lower().startswith("breaking-change:") for item in footers):
+        raise SmartError("AI response contains an invalid commit footer.")
     if breaking:
-        parts.append(f"BREAKING CHANGE: {breaking}")
+        footers.insert(0, f"BREAKING CHANGE: {breaking}")
+    if footers:
+        parts.append("\n".join(footers))
     return validate_message("\n\n".join(parts))
 
 

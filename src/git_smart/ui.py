@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from .git import SmartError, decode
 
 
+
 def clean(value):
     return "".join(char if char in "\n\t" or char.isprintable()
                    else ascii(char)[1:-1] for char in value)

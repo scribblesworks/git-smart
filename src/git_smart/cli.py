@@ -80,6 +80,7 @@ def report(args, data, human):
 
 def show_groups(plan, groups, recommended, seeds, show_all):
     totals = Counter(unit.path for unit in plan.units)
+    by_path = {unit.path: unit for unit in plan.units}
     print(f"Found {len(groups)} logical change group(s).")
     if plan.staged_paths:
         print("Currently staged: " + ", ".join(repr(path) for path in plan.staged_paths))
@@ -95,7 +96,15 @@ def show_groups(plan, groups, recommended, seeds, show_all):
                 )
                 partial = count != totals[path]
                 detail = f" ({count} of {totals[path]} hunks)" if partial else " (full file)"
-                prefix = ui.color("~", 33) if partial else ui.color("+", 32)
+                unit = by_path[path]
+                if partial:
+                    prefix = ui.color("~", 33)
+                elif unit.kind == "new":
+                    prefix = ui.color("+", 32)
+                elif b"\ndeleted file mode " in unit.patch:
+                    prefix = ui.color("-", 31)
+                else:
+                    prefix = "~"
                 print(f"  {prefix} {path!r}{detail}" + (" [outside starting paths]" if outside else ""))
             if group["depends_on"]:
                 print("  Depends on: " + ", ".join(ui.clean(dep) for dep in group["depends_on"]))
@@ -203,7 +212,12 @@ def smart_add(repo, args, config, interactive):
                 continue
         staging.stage(repo, plan, chosen, limit)
         data.update(status="staged", staged_units=sorted(chosen))
-        report(args, data, ui.color(f"Staged {len(chosen)} unit(s).", 32))
+        totals = Counter(unit.path for unit in plan.units)
+        selected = Counter(unit.path for unit in plan.units if unit.id in chosen)
+        full = sum(count == totals[path] for path, count in selected.items())
+        partial = sum(count for path, count in selected.items() if count != totals[path])
+        report(args, data, ui.color(f"Staged {len(chosen)} unit(s).", 32)
+               + f" {full} full file(s), {partial} partial hunk(s).")
         return 0
 
 
@@ -255,8 +269,8 @@ def smart_commit(repo, args, config, interactive):
             raise SmartError("Repository changed since analysis. Reanalyze.")
         result = subprocess.run(
             ["git", "commit", *(["--amend"] if args.amend else []), "-F", "-"],
-            cwd=repo.root, input=proposed.encode(), stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            cwd=repo.root, env=dict(os.environ, GIT_INDEX_FILE=os.fspath(repo.index)),
+            input=proposed.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         if not args.json:
             for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):

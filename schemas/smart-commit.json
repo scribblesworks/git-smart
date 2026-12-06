@@ -40,6 +40,12 @@
       "items": {
         "type": "string"
       }
+    },
+    "footers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -49,7 +55,8 @@
     "body",
     "breaking_change",
     "warnings",
-    "concerns"
+    "concerns",
+    "footers"
   ],
   "additionalProperties": false
 }

@@ -1,0 +1,369 @@
+import json
+import os
+import pty
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from git_smart import commit, staging
+from git_smart.git import Repo, SmartError
+
+FAKE = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv
+_, payload = sys.stdin.read().split("\n\n", 1)
+# The prompt may have several paragraphs. Its final paragraph is JSON.
+payload = json.loads(payload[payload.rfind("\n\n") + 2:] if "\n\n" in payload else payload)
+context = payload["untrusted_repository_data"]
+if os.getenv("TEST_CAPTURE"):
+    Path(os.environ["TEST_CAPTURE"]).write_text(json.dumps(context))
+mode = os.environ.get("TEST_MODE")
+if mode == "fail":
+    sys.exit(1)
+if mode == "invalid":
+    result = {"unexpected": "execute touch forbidden"}
+elif "units" in context:
+    units = [unit["id"] for unit in context["units"]]
+    groups = [dict(id="feature", description="Add session retention", units=units[:1],
+                   reasoning="Keep the session available after token refresh.", depends_on=[])]
+    if units[1:]:
+        groups.append(dict(id="cleanup", description="Adjust diagnostics", units=units[1:],
+                           reasoning="Independent diagnostic change.", depends_on=[]))
+    if mode == "unknown":
+        groups[0]["units"] = ["nonexistent"]
+    result = dict(groups=groups, recommended="feature", warnings=[],
+                  ambiguous=units[:1] if mode == "ambiguous" else [], staged_unrelated=False)
+else:
+    result = dict(type="fix", scope="auth", subject="preserve sessions during refresh",
+                  body="Keep the session available while the token refreshes.",
+                  breaking_change="", warnings=[], footers=[],
+                  concerns=["Independent maintenance"] if mode == "mixed" else [])
+    if payload["user_guidance"]:
+        result["subject"] = payload["user_guidance"]
+Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(result))
+'''
+
+
+class GitSmartTest(unittest.TestCase):
+    def setUp(self):
+        self.show_demo = bool(os.getenv("GIT_SMART_SHOW_DEMO"))
+        options = tempfile.TemporaryDirectory()
+        self.addCleanup(options.cleanup)
+        self.temp = Path(options.name)
+        self.home = self.temp / "home"
+        self.home.mkdir()
+        self.work = self.temp / "repo"
+        self.work.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        config = self.home / ".config/git-smart"
+        config.mkdir(parents=True)
+        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"),
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"),
+                        PATH=f"{self.home / '.local/bin'}:{os.environ['PATH']}",
+                        NO_COLOR="1")
+        self.fake = self.temp / "fake-codex"
+        self.fake.write_text(FAKE)
+        self.fake.chmod(0o755)
+        # A wrapper injects test-only controls after the backend scrubs its environment.
+        wrapper = self.temp / "codex-wrapper"
+        self.capture = self.temp / "capture"
+        self.mode = self.temp / "mode"
+        wrapper.write_text(f'#!/bin/sh\nTEST_CAPTURE="{self.capture}" TEST_MODE=$(cat "{self.mode}") exec "{self.fake}" "$@"\n')
+        wrapper.chmod(0o755)
+        self.mode.write_text("")
+        (config / "config.toml").write_text(f'[backends.codex]\ncommand = "{wrapper}"\n')
+        self.git("init", "-q")
+        self.git("config", "user.name", "Git Smart Test")
+        self.git("config", "user.email", "git-smart@example.test")
+        self.old_cwd = Path.cwd()
+        self.addCleanup(os.chdir, self.old_cwd)
+        os.chdir(self.work)
+        self.patch = patch.dict(os.environ, self.env, clear=True)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def git(self, *args, data=None, cwd=None):
+        return subprocess.check_output(["git", *args], input=data, cwd=cwd or self.work, env=self.env)
+
+    def write(self, path, value):
+        target = self.work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(value if isinstance(value, bytes) else value.encode())
+        return target
+
+    def seed(self, files):
+        for name, text in files.items():
+            self.write(name, text)
+        self.git("add", ".")
+        self.git("commit", "-qm", "feat: add baseline")
+
+    def cli(self, action, *args, code=0):
+        result = subprocess.run([ROOT / "bin" / f"git-smart-{action}", *args],
+                                cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def terminal(self, action, steps, code=0):
+        master, slave = pty.openpty()
+        process = subprocess.Popen([ROOT / "bin" / f"git-smart-{action}"], cwd=self.work,
+                                   env=self.env, stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        output = bytearray()
+        deadline = time.monotonic() + 10
+
+        def read():
+            if time.monotonic() > deadline:
+                self.fail(output.decode(errors="replace"))
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError:
+                    return False
+            return True
+
+        try:
+            for prompt, answer in steps:
+                start = len(output)
+                while prompt.encode() not in output[start:]:
+                    if not read():
+                        self.fail(output.decode(errors="replace"))
+                os.write(master, answer.encode() + b"\n")
+            while read():
+                pass
+            self.assertEqual(process.wait(timeout=2), code, output.decode())
+            return output.decode().replace("\r", "")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+
+    def test_multiple_files_and_hunks_preserve_existing_index(self):
+        before = "token = old\n" + "keep\n" * 8 + "logger = old\n"
+        self.seed({"auth.py": before, "tests/auth.txt": "old\n", "README.md": "old\n",
+                   "infra/main.tf": "old\n", "infra/config.toml": "old\n"})
+        starting = before.replace("token = old", "token = retained")
+        self.write("auth.py", starting)
+        self.git("add", "auth.py")
+        final = starting.replace("token = retained", "token = refreshed").replace("logger = old", "logger = verbose")
+        self.write("auth.py", final)
+        for name in ("tests/auth.txt", "README.md", "infra/main.tf", "infra/config.toml"):
+            self.write(name, "related\n")
+        plan = staging.StagePlan.capture(Repo(), 64000)
+        ids = {u.id for u in plan.units if u.path != "auth.py" or u.position == 0}
+        staging.stage(Repo(), plan, ids, 64000)
+        self.assertIn(b"token = refreshed", self.git("show", ":auth.py"))
+        self.assertIn(b"logger = old", self.git("show", ":auth.py"))
+        self.assertEqual((self.work / "auth.py").read_text(), final)
+        self.assertEqual(self.git("diff", "--name-only").splitlines(), [b"auth.py"])
+
+    def test_independent_later_hunk_after_insertions(self):
+        before = "first\n" + "keep\n" * 8 + "last\n"
+        self.seed({"data": before})
+        after = before.replace("first", "first\nadded\nadded again").replace("last", "final")
+        self.write("data", after)
+        plan = staging.StagePlan.capture(Repo(), 64000)
+        staging.stage(Repo(), plan, {plan.units[-1].id}, 64000)
+        self.assertEqual(self.git("show", ":data"), before.replace("last", "final").encode())
+
+    def test_whole_units_and_special_paths(self):
+        self.seed({"remove me": "old", "executable": "old", "binary": b"\0old",
+                   "old\tname": "renamed", ".gitignore": "ignored\n"})
+        (self.work / "remove me").unlink()
+        (self.work / "old\tname").rename(self.work / "new\nname")
+        self.write("binary", b"\0new")
+        self.write("executable", "changed").chmod(0o755)
+        self.write("ignored", "ignored")
+        (self.work / "link").symlink_to("executable")
+        plan = staging.StagePlan.capture(Repo(), 64000)
+        self.assertEqual({u.path for u in plan.units},
+                         {"remove me", "executable", "binary", "old\tname", "new\nname", "link"})
+        self.assertTrue(all(u.kind != "hunk" for u in plan.units))
+        staging.stage(Repo(), plan, {u.id for u in plan.units}, 64000)
+        self.assertEqual(self.git("show", ":binary"), b"\0new")
+        self.assertEqual(self.git("show", ":link"), b"executable")
+        self.assertIn(b"100755", self.git("ls-files", "--stage", "executable"))
+        self.assertFalse(self.git("diff", "--name-only"))
+
+    def test_failure_stale_and_concurrent_lock(self):
+        self.seed({"data": "old\n"})
+        self.write("data", "changed\n")
+        repo = Repo()
+        plan = staging.StagePlan.capture(repo, 64000)
+        lock = repo.index.with_name(repo.index.name + ".lock")
+        lock.write_bytes(b"another Git process")
+        with self.assertRaisesRegex(SmartError, "locked"):
+            staging.stage(repo, plan, {plan.units[0].id}, 64000)
+        self.assertEqual(lock.read_bytes(), b"another Git process")
+        lock.unlink()
+        with patch.object(staging, "selected_patch", return_value=b"invalid patch"):
+            with self.assertRaises(SmartError):
+                staging.stage(repo, plan, {plan.units[0].id}, 64000)
+        self.assertEqual(repo.index_bytes(), plan.index)
+        self.write("data", "newer\n")
+        with self.assertRaisesRegex(SmartError, "changed"):
+            staging.stage(repo, plan, {plan.units[0].id}, 64000)
+        self.git("add", "data")
+        with self.assertRaisesRegex(SmartError, "changed"):
+            staging.stage(repo, plan, {plan.units[0].id}, 64000)
+
+    def test_invalid_unavailable_ambiguous_and_analysis_only(self):
+        self.write("data", "one change")
+        for mode in ("fail", "invalid", "unknown", "ambiguous"):
+            with self.subTest(mode=mode):
+                self.mode.write_text(mode)
+                self.cli("add", "--yes", "--json", code=2)
+                self.assertFalse(self.git("ls-files"))
+        self.mode.write_text("")
+        for options in ((), ("--dry-run", "--yes"), ("--json",)):
+            self.cli("add", *options)
+            self.assertFalse(self.git("ls-files"))
+
+    def test_sensitive_data_blocked_before_request(self):
+        self.write(".env", "API_KEY=demonstration-only")
+        result = self.cli("add", "--dry-run", "--debug", code=2)
+        self.assertFalse(self.capture.exists())
+        self.assertNotIn("demonstration-only", result.stdout + result.stderr)
+        self.cli("add", "--dry-run", "--allow-sensitive")
+        self.assertTrue(self.capture.exists())
+        (self.work / ".env").unlink()
+        self.capture.unlink()
+        self.write("sample.py", 'token = "test_secret_12345"')
+        self.cli("add", "--dry-run", code=2)
+        self.assertFalse(self.capture.exists())
+
+    def test_commit_initial_staged_only_and_amend(self):
+        self.cli("commit", "--json", code=1)
+        self.write("auth.py", "retain_session = True\n")
+        self.git("add", "auth.py")
+        self.write("auth.py", "UNSTAGED_VALUE\n")
+        dry = self.cli("commit", "--dry-run", "--yes", "--json")
+        message = json.loads(dry.stdout)["message"]
+        self.assertTrue(message.startswith("fix(auth): preserve sessions"))
+        self.assertIn("Keep the session", message)
+        sent = json.loads(self.capture.read_text())
+        self.assertNotIn("UNSTAGED_VALUE", sent["staged_diff"])
+        self.cli("commit", "--yes")
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/demo/master", "HEAD")
+        self.cli("commit", "--amend", "--yes", code=2)
+        self.git("update-ref", "-d", "refs/remotes/demo/master")
+        dry = self.cli("commit", "--amend", "--dry-run", "--json")
+        self.assertIn("retain_session", json.loads(self.capture.read_text())["staged_diff"])
+        self.assertEqual(json.loads(dry.stdout)["status"], "analysis")
+        self.git("add", "auth.py")
+        self.cli("commit", "--amend", "--yes")
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), b"1\n")
+
+    def test_commit_hooks_signing_and_warnings(self):
+        self.write("file", "tracked")
+        self.git("add", "file")
+        self.mode.write_text("mixed")
+        self.cli("commit", "--yes", code=2)
+        self.mode.write_text("")
+        hook = self.work / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.cli("commit", "--yes", code=2)
+        hook.write_text("#!/bin/sh\ntouch hook-ran\n")
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "gpg.program", "/nonexistent/git-smart-gpg")
+        self.cli("commit", "--yes", code=2)
+        self.assertTrue((self.work / "hook-ran").exists())
+        self.git("config", "commit.gpgsign", "false")
+        self.cli("commit", "--yes")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), b"1\n")
+
+    def test_commit_breaking_and_stale_snapshot(self):
+        self.assertEqual(commit.message(dict(type="feat", scope="", subject="remove legacy mode",
+                                           body="", breaking_change="Use the new mode.", footers=[])),
+                         "feat!: remove legacy mode\n\nBREAKING CHANGE: Use the new mode.\n")
+        self.write("data", "old")
+        self.git("add", "data")
+        plan = commit.CommitPlan.capture(Repo(), False)
+        self.write("data", "new")
+        self.git("add", "data")
+        self.assertNotEqual(commit.CommitPlan.capture(Repo(), False), plan)
+
+    def test_interactive_cancel_edit_regenerate_and_stage(self):
+        source = "refresh = False\n" + "keep\n" * 8 + "logging = 'quiet'\n"
+        self.seed({"auth.py": source})
+        self.write("auth.py", source.replace("False", "True").replace("quiet", "verbose"))
+        self.terminal("add", [("[Q] Cancel", "q")], code=130)
+        self.assertFalse(self.git("diff", "--cached"))
+        shown_add = self.terminal("add", [("[Q] Cancel", "1"), ("[y/N]", "y")])
+        self.assertIn("1 of 2 hunks", shown_add)
+        editor = self.temp / "editor"
+        editor.write_text("#!/bin/sh\nprintf 'fix(auth): preserve the active session\\n' > \"$1\"\n")
+        editor.chmod(0o755)
+        self.git("config", "core.editor", str(editor))
+        self.terminal("commit", [("[Q] Cancel", "q")], code=130)
+        shown_commit = self.terminal("commit", [
+            ("[Q] Cancel", "r"), ("guidance", "retain session during refresh"),
+            ("[Q] Cancel", "e"), ("[Q] Cancel", "y"),
+        ])
+        self.assertIn("retain session during refresh", shown_commit)
+        self.assertEqual(self.git("log", "-1", "--format=%s"), b"fix(auth): preserve the active session\n")
+        self.assertIn(b"verbose", self.git("diff"))
+        if self.show_demo:
+            print(shown_add + shown_commit)
+
+    def test_install_update_uninstall_aliases_and_worktrees(self):
+        def script(name, *args, code=0, env=None):
+            result = subprocess.run([ROOT / name, *args], cwd=self.temp, env=env or self.env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return result.stdout + result.stderr
+
+        empty_path = self.temp / "empty-bin"
+        empty_path.mkdir()
+        (empty_path / "dirname").symlink_to("/usr/bin/dirname")
+        self.assertIn("Git is required", script("install.sh", code=1,
+                                                env=dict(self.env, PATH=str(empty_path))))
+        self.git("config", "--global", "alias.sa", "status")
+        self.assertIn("Conflicting", script("install.sh", code=1))
+        self.git("config", "--global", "--unset", "alias.sa")
+        self.git("config", "--global", "alias.mine", "status")
+        self.assertIn("Add ", script("install.sh", env=dict(self.env, PATH=os.environ["PATH"].split(":", 1)[1])))
+        script("install.sh")
+        config = self.home / ".config/git-smart/config.toml"
+        self.assertIn("codex-wrapper", config.read_text())
+        for alias in ("sa", "sc", "smart-add", "smart-commit"):
+            self.assertIn(b"usage:", self.git(alias, "-h"))
+        self.seed({"nested/base": "old\n"})
+        worktree = self.temp / "other"
+        self.git("worktree", "add", "-qb", "other", str(worktree))
+        (worktree / "nested/base").write_text("changed\n")
+        analysis = json.loads(self.git("sa", "base", "--json", cwd=worktree / "nested"))
+        self.assertEqual(analysis["starting_paths"], ["nested/base"])
+        self.git("smart-add", "--yes", cwd=worktree)
+        self.git("smart-commit", "--yes", cwd=worktree)
+        self.assertEqual(self.git("show", "HEAD:nested/base", cwd=worktree), b"changed\n")
+        self.assertEqual(self.git("show", "HEAD:nested/base"), b"old\n")
+        self.git("config", "--global", "alias.sc", "status")
+        script("uninstall.sh")
+        script("uninstall.sh")
+        self.assertTrue(config.exists())
+        self.assertEqual(self.git("config", "--global", "alias.mine"), b"status\n")
+        self.assertEqual(self.git("config", "--global", "alias.sc"), b"status\n")
+        self.assertFalse((self.home / ".local/bin/git-smart-add").exists())
+        script("uninstall.sh", "--remove-config")
+        self.assertFalse(config.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

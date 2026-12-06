@@ -24,6 +24,9 @@ def settings(action, args):
         if model:
             options["model"] = model
         limit = int(os.getenv("GIT_SMART_CONTEXT_BYTES") or general.get("context_bytes", 64000))
-        return name, options, limit, general.get("exclude", [])
+        exclusions = general.get("exclude", [])
+        if limit < 1 or not isinstance(exclusions, list) or not all(isinstance(item, str) for item in exclusions):
+            raise ValueError
+        return name, options, limit, exclusions
     except (ValueError, TypeError, OSError, AttributeError) as exc:
         raise SmartError("Invalid user configuration.") from exc

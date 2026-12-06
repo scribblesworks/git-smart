@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .git import SmartError, decode
 
-HUNK = re.compile(rb"(?m)^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@[^\n]*\n")
+HUNK = re.compile(rb"(?m)^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@[^\n]*\n")
 
 
 @dataclass(frozen=True)
@@ -147,7 +147,7 @@ def selected_patch(units):
             match = HUNK.match(unit.patch)
             old_start = int(match[1])
             old_count = int(match[2] or b"1")
-            new_count = int(re.match(rb"@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))?", unit.patch)[1] or b"1")
+            new_count = int(match[3] or b"1")
             new_start = old_start + offset + (old_count == 0) - (new_count == 0)
             patches.append(f"@@ -{old_start},{old_count} +{new_start},{new_count} @@\n".encode()
                            + unit.patch[match.end():])
@@ -170,6 +170,9 @@ def stage(repo, plan, ids, limit):
             repo.git("apply", "--cached", "--check", "--unidiff-zero",
                      "--whitespace=nowarn", "-", data=patch, index=index)
             repo.git("apply", "--cached", "--unidiff-zero",
+                     "--whitespace=nowarn", "-", data=patch, index=index)
+        if patch:
+            repo.git("apply", "--cached", "--reverse", "--check", "--unidiff-zero",
                      "--whitespace=nowarn", "-", data=patch, index=index)
         for unit in units:
             if unit.kind == "new":

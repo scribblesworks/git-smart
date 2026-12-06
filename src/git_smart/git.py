@@ -25,13 +25,13 @@ def run_git(args, *, cwd=None, data=None, index=None, check=True):
 class Repo:
     def __init__(self):
         self.root = Path(os.fsdecode(
-            run_git(["rev-parse", "--show-toplevel"]).stdout.rstrip(b"\n")
+            run_git(["rev-parse", "--show-toplevel"]).stdout.removesuffix(b"\n")
         ))
-        self.index = Path(os.fsdecode(self.git(
-            "rev-parse", "--path-format=absolute", "--git-path", "index"
-        ).rstrip(b"\n")))
+        index = run_git(["rev-parse", "--path-format=absolute", "--git-path", "index"])
+        self.index = Path(os.fsdecode(index.stdout.removesuffix(b"\n")))
 
     def git(self, *args, **kwargs):
+        kwargs.setdefault("index", self.index)
         return run_git(args, cwd=self.root, **kwargs).stdout
 
     def revision(self, ref):
@@ -47,7 +47,7 @@ class Repo:
         for state in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                       "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"):
             path = self.git("rev-parse", "--path-format=absolute", "--git-path", state)
-            if Path(os.fsdecode(path.rstrip(b"\n"))).exists():
+            if Path(os.fsdecode(path.removesuffix(b"\n"))).exists():
                 raise SmartError(f"Finish the Git operation marked by {state} first.")
         if self.git("ls-files", "--unmerged", "-z"):
             raise SmartError("Resolve index conflicts first.")

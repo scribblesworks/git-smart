@@ -9,3 +9,5 @@ empty scope if unnecessary and an empty body if it adds no context. Explain
 intent only when supported. Report breaking changes only with evidence.
 Never invent issue references, claims, motivations or attribution. List
 independent staged concerns and warnings if the proposed commit may be mixed.
+Use an empty footers array unless the staged evidence supports a conventional
+trailer. Put breaking change details in breaking_change only.

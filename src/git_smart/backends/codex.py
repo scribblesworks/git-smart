@@ -22,6 +22,8 @@ class Codex(RequestBackend):
                 self.options.get("command", "codex"), "exec",
                 "--sandbox", "read-only", "--skip-git-repo-check",
                 "--ignore-user-config", "--ignore-rules", "--ephemeral",
+                "--disable", "shell_tool", "--disable", "unified_exec",
+                "--disable", "plugins",
                 "-c", 'approval_policy="never"', "-c", "project_doc_max_bytes=0",
                 "-c", 'shell_environment_policy.inherit="none"',
                 "--color", "never", "--output-schema", str(schema_path),

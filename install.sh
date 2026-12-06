@@ -7,7 +7,7 @@ config_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/git-smart
 
 command -v git >/dev/null || { echo 'Git is required.' >&2; exit 1; }
 command -v python3 >/dev/null || { echo 'Python 3.11 or later is required.' >&2; exit 1; }
-python3 -c 'import sys; import tomllib; sys.exit(sys.version_info < (3, 11))' ||
+python3 -I -c 'import sys; import tomllib; sys.exit(sys.version_info < (3, 11))' ||
     { echo 'Python 3.11 or later is required.' >&2; exit 1; }
 
 alias_value() {
@@ -62,7 +62,7 @@ for key in $(alias_keys); do
     if ! git config --global --includes --get-all "alias.$key" >/dev/null; then
         git config --global "alias.$key" "$(alias_value "$(action_for "$key")")"
     fi
-    git "$key" --help >/dev/null
+    git "$key" -h >/dev/null
 done
 
 case :$PATH: in

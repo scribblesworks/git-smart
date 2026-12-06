@@ -1,6 +1,7 @@
 """Preflight checks for model input."""
 
 import fnmatch
+import json
 import re
 
 from .git import SmartError
@@ -17,6 +18,16 @@ SECRET = re.compile(
 )
 
 
+def contains_secret(value):
+    if isinstance(value, str):
+        return bool(SECRET.search(value))
+    if isinstance(value, dict):
+        return any(contains_secret(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_secret(item) for item in value)
+    return False
+
+
 def check_context(payload, paths, limit, exclusions, allow_sensitive):
     if limit < 1 or len(payload.encode("utf-8")) > limit:
         raise SmartError("Complete analysis exceeds the context limit. Narrow the work with native Git or increase the limit.")
@@ -25,5 +36,5 @@ def check_context(payload, paths, limit, exclusions, allow_sensitive):
         for path in paths for value in (path, path.rsplit("/", 1)[-1])
         for pattern in (*SENSITIVE_PATHS, *exclusions)
     )
-    if not allow_sensitive and (blocked_path or SECRET.search(payload)):
+    if not allow_sensitive and (blocked_path or contains_secret(json.loads(payload))):
         raise SmartError("Potentially sensitive input withheld. Review locally before using --allow-sensitive.")

@@ -1,0 +1,24 @@
+[general]
+backend = "codex"
+context_bytes = 64000
+exclude = ["*.tfvars", "*.tfvars.json"]
+
+[backends.codex]
+command = "codex"
+timeout = 120
+retries = 0
+
+[backends.openai_compatible]
+base_url = "http://localhost:11434/v1"
+model = "configured-model"
+api_key_env = "GIT_SMART_API_KEY"
+timeout = 120
+retries = 1
+response_format = "json_object"
+
+[smart_add]
+# backend = "openai_compatible"
+# model = "configured-model"
+
+[smart_commit]
+# backend = "codex"

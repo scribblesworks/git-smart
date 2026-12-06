@@ -1,0 +1,29 @@
+"""Load trusted user settings and select a backend."""
+
+import os
+import tomllib
+from pathlib import Path
+
+from .git import SmartError
+
+
+def config_path():
+    return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "git-smart/config.toml"
+
+
+def settings(action, args):
+    try:
+        path = config_path()
+        config = tomllib.loads(path.read_text()) if path.exists() else {}
+        general = config.get("general", {})
+        command = config.get(f"smart_{action}", {})
+        name = (args.backend or os.getenv("GIT_SMART_BACKEND")
+                or command.get("backend") or general.get("backend", "codex"))
+        options = config.get("backends", {}).get(name, {}).copy()
+        model = args.model or os.getenv("GIT_SMART_MODEL") or command.get("model")
+        if model:
+            options["model"] = model
+        limit = int(os.getenv("GIT_SMART_CONTEXT_BYTES") or general.get("context_bytes", 64000))
+        return name, options, limit, general.get("exclude", [])
+    except (ValueError, TypeError, OSError, AttributeError) as exc:
+        raise SmartError("Invalid user configuration.") from exc

@@ -30,53 +30,158 @@ def warning(code, severity, category, explanation, *, group="", units=(), resolu
                 explanation=explanation, resolution=resolution)
 
 
-def prepare(response, units, has_staged):
+@dataclass(frozen=True)
+class PlanIssue:
+    code: str
+    message: str
+    groups: tuple[int, ...] = ()
+    unit: str = ""
+
+    def as_dict(self):
+        return {"code": self.code, "groups": self.groups, "unit": self.unit, "message": self.message}
+
+    def text(self):
+        if not self.groups:
+            return self.message
+        label = "Group" if len(self.groups) == 1 else "Groups"
+        return f"{label} {', '.join(map(str, self.groups))}: {self.message}"
+
+
+@dataclass
+class Validation:
+    issues: list[PlanIssue]
+    normalized: list[PlanIssue]
+    groups: list[Group]
+    ungrouped: set[str]
+
+
+class UnitCatalog:
+    def __init__(self, units, visible, excluded):
+        self.references = {f"U{number:03}": unit for number, unit in enumerate(units, 1)}
+        self.ids = {unit.id: key for key, unit in self.references.items()}
+        visible_ids = {unit.id for unit in visible}
+        self.visible = {key: unit for key, unit in self.references.items() if unit.id in visible_ids}
+        counts = Counter(signature(unit) for unit in units)
+        self.conflicts = {key for key, unit in self.visible.items() if counts[signature(unit)] > 1}
+        self.excluded = excluded
+
+    def reference_issue(self, key, group):
+        if key in self.conflicts:
+            return PlanIssue("conflicting-staging-units",
+                             "Referenced hunk cannot be matched uniquely. Leave it ungrouped.",
+                             (group,), key)
+        if key in self.visible:
+            return None
+        if key in self.references:
+            return PlanIssue("omitted-unit", "References a staging unit withheld from analysis.", (group,))
+        if any(key == path or key.startswith(path + "/") for path in self.excluded):
+            return PlanIssue("excluded-unit", "References an excluded path. Use only supplied unit IDs.", (group,))
+        return PlanIssue("unknown-unit", "References an unknown staging unit. Use only supplied unit IDs.", (group,))
+
+
+def prepare(response, catalog, has_staged):
     items = response["groups"]
-    use_staged = [item["id"] for item in items if item["includes_staged"]]
-    if len(use_staged) > 1 or (use_staged and not has_staged):
-        raise SmartError("Batch plan has invalid assignments for the existing index.")
-    available = {unit.id for unit in units}
-    used = set()
+    issues, normalized = [], []
+    positions = defaultdict(list)
+    ownership = defaultdict(list)
+    path_owners = defaultdict(set)
+    for number, item in enumerate(items, 1):
+        positions[item["id"]].append(number)
+        for unit in dict.fromkeys(item["units"]):
+            if unit in catalog.visible:
+                ownership[unit].append(number)
+                path_owners[catalog.visible[unit].path].add(number)
+    for owners in positions.values():
+        if len(owners) > 1:
+            issues.append(PlanIssue("duplicate-group-id", "Share a group identifier. Assign unique IDs.",
+                                    tuple(owners)))
+    for unit, owners in ownership.items():
+        if len(owners) > 1:
+            issues.append(PlanIssue("duplicate-unit-assignment", "Assign the same staging unit to multiple groups.",
+                                    tuple(owners), unit))
+
+    for path, owners in path_owners.items():
+        ancestor, _, _ = path.rpartition("/")
+        while ancestor:
+            parent_owners = path_owners.get(ancestor, set())
+            if parent_owners and any(owners != {owner} for owner in parent_owners):
+                issues.append(PlanIssue(
+                    "conflicting-staging-paths",
+                    "A file and changes below that path must be handled together or left for manual staging.",
+                    tuple(sorted(owners | parent_owners)),
+                ))
+            ancestor, _, _ = ancestor.rpartition("/")
+
+    staged = tuple(number for number, item in enumerate(items, 1) if item["includes_staged"])
+    if len(staged) > 1 or (staged and not has_staged):
+        issues.append(PlanIssue("invalid-staged-assignment",
+                                "Only one first group may include an existing staged diff.", staged))
     groups = {}
-    for item in items:
+    for number, item in enumerate(items, 1):
         key = item["id"]
-        ids = set(item["units"])
-        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key) or key in groups
-                or not ids <= available or ids & used or len(ids) != len(item["units"])
-                or not (ids or item["includes_staged"])):
-            raise SmartError("Batch plan has invalid groups or unit references.")
-        used.update(ids)
+        ids = tuple(dict.fromkeys(item["units"]))
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key):
+            issues.append(PlanIssue("invalid-group-id", "Use a short group ID with letters, digits, _ or -.", (number,)))
+        if not (ids or item["includes_staged"]):
+            issues.append(PlanIssue("empty-group", "Has no units or existing staged changes.", (number,)))
+        if len(ids) != len(item["units"]):
+            normalized.append(PlanIssue("duplicate-unit-in-group", "Collapsed identical references within this group.",
+                                        (number,)))
+        for unit in ids:
+            problem = catalog.reference_issue(unit, number)
+            if problem and problem not in issues:
+                issues.append(problem)
         warnings = []
         for entry in item["warnings"]:
-            if (not set(entry["units"]) <= ids
+            for unit in entry["units"]:
+                problem = catalog.reference_issue(unit, number)
+                if problem and problem not in issues:
+                    issues.append(problem)
+            if (not set(entry["units"]) <= set(ids)
                     or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", entry["code"])):
-                raise SmartError("Batch plan has invalid warning references.")
+                issues.append(PlanIssue("invalid-warning-reference",
+                                        "Warning codes and referenced units must belong to this group.", (number,)))
             entry = warning(**entry, group=key)
             if entry["category"] == "sensitive_content":
                 entry["severity"] = "REVIEW_REQUIRED"
             if entry not in warnings:
                 warnings.append(entry)
-        groups[key] = Group(key, item["description"], tuple(item["units"]),
-                            tuple(item["depends_on"]), item["includes_staged"],
-                            commit.message(item["message"]), warnings)
-    for group in groups.values():
-        if not set(group.depends_on) <= groups.keys():
-            raise SmartError("Batch plan references an unknown dependency.")
-    first = use_staged[0] if use_staged else None
-    if first and groups[first].depends_on:
-        raise SmartError("The group using the existing index must run first.")
+        for dependency in dict.fromkeys(item["depends_on"]):
+            if len(positions.get(dependency, ())) != 1:
+                issues.append(PlanIssue("invalid-dependency",
+                                        "A prerequisite must identify one existing group.", (number,)))
+        if item["includes_staged"] and item["depends_on"]:
+            issues.append(PlanIssue("staged-group-dependency",
+                                    "The group using the existing index must run first.", (number,)))
+        try:
+            message = commit.message(item["message"])
+        except SmartError:
+            issues.append(PlanIssue("invalid-commit-message", "Supply a valid Conventional Commit message.", (number,)))
+            message = ""
+        groups[key] = Group(key, item["description"],
+                            tuple(catalog.visible[unit].id for unit in ids if unit in catalog.visible),
+                            tuple(item["depends_on"]), item["includes_staged"], message, warnings)
+    if issues:
+        return Validation(list(dict.fromkeys(issues)), normalized, [], set())
+    first = items[staged[0] - 1]["id"] if staged else None
     remaining = list(groups)
     order = []
+    done = set()
     if first:
         remaining.remove(first)
         order.append(first)
+        done.add(first)
     while remaining:
-        ready = next((key for key in remaining if set(groups[key].depends_on) <= set(order)), None)
+        ready = next((key for key in remaining if set(groups[key].depends_on) <= done), None)
         if ready is None:
-            raise SmartError("Batch plan contains a dependency cycle.")
+            blocked = tuple(positions[key][0] for key in remaining)
+            issues.append(PlanIssue("dependency-cycle", "A dependency cycle prevents an execution order.", blocked))
+            return Validation(issues, normalized, [], set())
         remaining.remove(ready)
         order.append(ready)
-    return [groups[key] for key in order], available - used
+        done.add(ready)
+    ungrouped = {unit.id for ref, unit in catalog.visible.items() if ref not in ownership}
+    return Validation([], normalized, [groups[key] for key in order], ungrouped)
 
 
 def filter_units(units, patterns):

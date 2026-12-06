@@ -5,7 +5,7 @@ import json
 import sys
 from collections import Counter
 
-from . import batch, commit, publication, staging, ui
+from . import batch, commit, planning, publication, staging, ui
 from .git import SmartError, decode
 from .safety import safe_path
 
@@ -14,6 +14,10 @@ def add_options(options):
     execution = options.add_mutually_exclusive_group()
     execution.add_argument("--auto", action="store_true", help="commit eligible groups without prompting")
     execution.add_argument("--interactive", action="store_true", help="override the configured automatic mode")
+    options.add_argument("--repair-attempts", type=int, metavar="N",
+                         help="targeted repair attempts for a rejected plan (0 to 5)")
+    options.add_argument("--diagnostics", action="store_true",
+                         help="emit sanitized validation trace records to stderr")
     options.add_argument("--max-commits", type=int, metavar="N", help="limit commits in this execution")
     options.add_argument("--push", action=argparse.BooleanOptionalAction, default=None,
                          help="enable or disable publication after the batch")
@@ -274,7 +278,8 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             data["warnings"].append(batch.warning(
                 getattr(exc, "code", "batch-execution"), "BLOCKING",
                 phase if phase == "patch_validation" else getattr(exc, "category", phase),
-                error, group=group.id, units=group.units,
+                error, group=group.id,
+                units=next(item["units"] for item in data["groups"] if item["id"] == group.id),
             ))
             data.update(status="failed", error=error)
             return 2, head, done
@@ -296,8 +301,10 @@ def excluded_changes(repo, snapshot):
     return sorted(staged | tracked | untracked), sorted(staged)
 
 
-def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_output, defaults):
-    mode, limit_commits, push_config, include_config, remote_config = defaults
+def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_output, defaults, fallback):
+    mode, limit_commits, push_config, include_config, remote_config, repairs = defaults
+    if args.repair_attempts is not None:
+        repairs = args.repair_attempts
     auto = args.auto or (not args.interactive and mode == "auto")
     interactive = interactive and not auto
     execute = not args.dry_run and (auto or interactive)
@@ -330,18 +337,37 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 units=withheld, resolution="Review the paths locally or exclude them explicitly.",
             ))
         groups, ungrouped = [], set()
+        repaired = 0
+        catalog = batch.UnitCatalog(snapshot.units, visible, excluded)
         if not staged_exclusions and (visible or snapshot.staged):
             context = snapshot.context([])
-            ids = {unit.id for unit in visible}
-            context["units"] = [unit for unit in context["units"] if unit["id"] in ids]
+            context["units"] = [
+                {**unit, "id": catalog.ids[unit["id"]]} for unit in context["units"]
+                if catalog.ids[unit["id"]] in catalog.visible
+            ]
+            context["valid_units"] = [unit for unit in catalog.visible if unit not in catalog.conflicts]
+            context["unassignable_units"] = sorted(catalog.conflicts)
             context["recent_subjects"] = decode(repo.git("log", "-12", "--format=%s", check=False)) if snapshot.head else ""
             paths = [*snapshot.staged_paths, *(unit.path for unit in visible)]
-            response = analyze("batch", args, config, context, paths, interactive,
-                               staged_paths=snapshot.staged_paths)
             try:
-                groups, ungrouped = batch.prepare(response, visible, bool(snapshot.staged))
-            except SmartError as exc:
-                raise SmartError(str(exc), code="invalid-plan", category="backend_errors") from exc
+                validation, repaired = planning.requested_plan(
+                    args, config, context, paths, snapshot.staged_paths, analyze, catalog, repairs
+                )
+            except planning.PlanFailure as exc:
+                if not interactive:
+                    raise
+                print(f"Error: {exc}", file=sys.stderr, flush=True)
+                args.presentation.remark("backend_failure")
+                answer = ui.ask("[R] Reanalyze  [S] Single-group smart add  [Q] Cancel [Q]: ", "q").lower()
+                if answer == "r":
+                    continue
+                if answer == "s":
+                    add_args = argparse.Namespace(**vars(args))
+                    add_args.yes = add_args.all = add_args.interactive = False
+                    add_args.paths = []
+                    return fallback(repo, add_args)
+                return 130
+            groups, ungrouped = validation.groups, validation.ungrouped
         if snapshot.staged and not staged_exclusions and not any(g.includes_staged for g in groups):
             warnings.append(batch.warning(
                 "unassigned-index", "REVIEW_REQUIRED", "repository_state",
@@ -351,14 +377,15 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         grouped_units = {unit.id: unit for unit in visible}
         data = {
             "status": "analysis", "backend": config[0],
-            "groups": [{**vars(group), "changes": [
-                {"unit": key, "path": grouped_units[key].path, "kind": grouped_units[key].kind}
+            "repair_attempts": repaired,
+            "groups": [{**vars(group), "units": [catalog.ids[key] for key in group.units], "changes": [
+                {"unit": catalog.ids[key], "path": grouped_units[key].path, "kind": grouped_units[key].kind}
                 for key in group.units
             ]} for group in groups],
             "staged_paths": list(snapshot.staged_paths),
             "exclusions": [safe_path(path) for path in excluded],
             "excluded_changes": [safe_path(path) for path in excluded_paths],
-            "ungrouped": [{"unit": key, "path": grouped_units[key].path}
+            "ungrouped": [{"unit": catalog.ids[key], "path": grouped_units[key].path}
                           for key in sorted(ungrouped)],
             "withheld": withheld, "warnings": warnings,
         }

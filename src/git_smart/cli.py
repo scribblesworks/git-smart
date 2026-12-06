@@ -5,14 +5,15 @@ import json
 import os
 import sys
 from collections import Counter
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
-from . import batch, batch_cli, commit, staging, ui
+from . import batch, batch_cli, commit, planning, staging, ui
 from .backends import backend
 from .config import batch_settings, personality_settings, settings
 from .git import Repo, SmartError, decode
-from .models import validate
+from .models import SchemaError, validate
 from .personality import MODES, Personality
 from .safety import check_context
 
@@ -53,19 +54,24 @@ def parser(action):
     return options
 
 
-def analyze(action, args, config, context, paths, interactive, guidance="", *, staged_paths=None):
+def analyze(action, args, config, context, paths, interactive, guidance="", *,
+            staged_paths=None, repair=False):
     name, options, limit, exclusions = config
     schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
-    instruction = (ROOT / "prompts" / f"smart-{action}.md").read_text()
+    prompt = f"smart-{action}-repair.md" if repair else f"smart-{action}.md"
+    instruction = (ROOT / "prompts" / prompt).read_text()
     payload = json.dumps({"user_guidance": guidance, "untrusted_repository_data": context},
                          ensure_ascii=True)
+    if action == "batch":
+        planning.trace(args, "context", repair=repair, payload_bytes=len(payload.encode()),
+                       limit_bytes=limit)
     check_context(payload, paths, paths if staged_paths is None else staged_paths,
                   limit, exclusions, args.allow_sensitive)
     if args.allow_sensitive:
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
     subject = {"add": "working tree and index", "commit": "staged changes",
                "batch": "working tree and preparing commit plan"}[action]
-    if not args.presentation.silent or args.verbose or args.debug:
+    if not repair and (not args.presentation.silent or args.verbose or args.debug):
         print(f"Analyzing {subject} ({name})…", file=sys.stderr, flush=True)
     if args.verbose or args.debug:
         print(f"Context: {len(payload.encode())} bytes, {len(set(paths))} paths.",
@@ -73,7 +79,12 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *, s
     if args.debug:
         print(f"Configured context limit: {limit} bytes.", file=sys.stderr)
     provider = backend(name, options)
-    response_schema, instruction = args.presentation.request(schema, instruction)
+    response_schema = schema
+    if action == "batch":
+        valid_ids = context.get("valid_units", [])
+        response_schema = planning.constrained_schema(deepcopy(schema), valid_ids)
+    if not repair:
+        response_schema, instruction = args.presentation.request(response_schema, instruction)
     while True:
         try:
             raw = provider.analyze(instruction + "\n\n" + payload, response_schema)
@@ -81,6 +92,8 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *, s
             validate(result, schema)
             return result
         except SmartError as exc:
+            if action == "batch" and isinstance(exc, SchemaError):
+                raise
             if interactive:
                 print("AI request failed or the response was invalid.", file=sys.stderr)
                 if ui.ask("[R] Retry  [Q] Cancel [Q]: ", "q").lower() == "r":
@@ -330,6 +343,8 @@ def main(action):
     if action == "batch":
         if args.max_commits is not None and args.max_commits < 1:
             options.error("--max-commits requires a positive integer")
+        if args.repair_attempts is not None and not 0 <= args.repair_attempts <= 5:
+            options.error("--repair-attempts requires a number from 0 to 5")
     terminal = sys.stdin.isatty() and sys.stdout.isatty() and not args.json
     interactive = terminal and not (getattr(args, "yes", False) or args.dry_run)
     args.presentation = Personality(*personality_settings(args.personality), terminal=terminal)
@@ -339,7 +354,9 @@ def main(action):
             return batch_cli.run(Repo(), args, config, interactive, analyze=analyze,
                                  local_paths=local_paths,
                                  show_commit_output=partial(show_commit_output, silent=args.presentation.silent),
-                                 defaults=batch_settings())
+                                 defaults=batch_settings(),
+                                 fallback=lambda repo, options: smart_add(
+                                     repo, options, settings("add", options), True))
         return {"add": smart_add, "commit": smart_commit}[action](
             Repo(), args, config, interactive
         )
@@ -356,6 +373,9 @@ def main(action):
                     getattr(exc, "code", "repository-access"), "BLOCKING",
                     getattr(exc, "category", "repository_state"), error,
                 )]
+            if isinstance(exc, planning.PlanFailure):
+                data["validation"] = [item.as_dict() for item in exc.issues]
+                data["repair_attempts"] = exc.attempts
             print(json.dumps(data))
         print(f"Error: {error}", file=sys.stderr, flush=True)
         event = {"backend_errors": "backend_failure", "patch_validation": "patch_failure",

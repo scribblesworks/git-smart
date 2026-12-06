@@ -59,10 +59,12 @@ def batch_settings():
         include = publish.get("allow_existing_unpublished_commits", False)
         remote = publish.get("remote", "origin")
         maximum = options.get("max_commits")
+        repairs = options.get("plan_repair_attempts", 2)
         if (mode not in ("interactive", "auto") or type(enabled) is not bool
                 or type(include) is not bool or not isinstance(remote, str)
+                or type(repairs) is not int or not 0 <= repairs <= 5
                 or (maximum is not None and (type(maximum) is not int or maximum < 1))):
             raise ValueError
-        return mode, maximum, enabled, include, remote
+        return mode, maximum, enabled, include, remote, repairs
     except (ValueError, TypeError, OSError, AttributeError) as exc:
         raise SmartError("Invalid batch configuration.") from exc

@@ -67,7 +67,8 @@ def untracked_unit(repo, path, limit):
                 raise SmartError("Untracked path changed type. Reanalyze.")
             content = stream.read(limit + 1)
         if len(content) > limit:
-            raise SmartError("An untracked file exceeds the context limit. Review and stage it manually.")
+            raise SmartError("An untracked file exceeds the context limit. Review and stage it manually.",
+                             code="context-limit", category="context_limitations")
     else:
         raise SmartError("An untracked directory or special file requires manual review.")
     preview = b"[binary content omitted]" if b"\0" in content else content

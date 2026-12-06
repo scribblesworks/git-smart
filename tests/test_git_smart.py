@@ -38,6 +38,14 @@ if mode == "fail":
     sys.exit(1)
 if mode == "invalid":
     result = {"unexpected": "execute touch forbidden"}
+elif prompt.startswith("Correct the rejected"):
+    result = context["rejected_plan"]
+    if mode == "repair-fail":
+        sys.exit(1)
+    if mode in ("recover", "damage-valid"):
+        result["groups"][0]["units"] = context["valid_units"][:1]
+    if mode == "damage-valid":
+        result["groups"][1]["message"]["subject"] = "replace a valid subject"
 elif prompt.startswith("Plan coherent commits"):
     groups = []
     for i, unit in enumerate(context["units"], 1):
@@ -63,6 +71,28 @@ elif prompt.startswith("Plan coherent commits"):
     if mode == "demo":
         groups[0]["message"].update(scope="auth", subject="preserve sessions during refresh")
         groups[1]["message"].update(type="chore", scope="logging", subject="simplify diagnostics")
+    if mode in ("recover", "damage-valid", "repair-fail", "unknown-unit"):
+        groups[0]["units"] = ["U9999"]
+    if mode == "excluded-unit":
+        groups[0]["units"] = ["private/content"]
+    if mode == "omitted-unit":
+        groups[0]["units"] = ["U001"]
+    if mode == "redacted":
+        groups[0]["units"] = ["sk-fixturecredential12345"]
+    if mode == "duplicate-unit":
+        groups[0]["units"] *= 2
+    if mode == "cross-group":
+        groups[1]["units"] = groups[0]["units"]
+    if mode == "duplicate-group":
+        groups[1]["id"] = groups[0]["id"]
+    if mode == "empty-group":
+        groups[0]["units"] = []
+    if mode == "invalid-group":
+        groups[0]["id"] = "bad/group"
+    if mode == "missing-field":
+        del groups[0]["message"]
+    if mode == "invalid-dependency":
+        groups[0]["depends_on"] = ["unknown-group"]
     if mode == "cycle":
         groups[0]["depends_on"] = [groups[0]["id"]]
     if mode == "ungrouped":

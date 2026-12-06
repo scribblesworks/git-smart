@@ -26,10 +26,11 @@ AI_REMARK = re.compile(
 
 class Personality:
     def __init__(self, mode="classic", source="local", *, terminal=False,
-                 choose=random.choice, write=print):
+                 choose=random.choice, write=print, frequency="normal"):
         self.silent = mode == "silent"
         self.enabled = terminal and mode == "agent86"
         self.source = source
+        self.frequency = frequency
         self.choose = choose
         self.write = write
         self.seen = set()
@@ -38,7 +39,8 @@ class Personality:
 
     def request(self, schema, instruction):
         """Add a nullable display field only when it can be used."""
-        if not self.enabled or self.source == "local" or "opening" in self.slots:
+        if (not self.enabled or self.source == "local" or self.frequency == "subtle"
+                or "opening" in self.slots):
             return schema, instruction
         try:
             field = json.loads((ROOT / "schemas/personality.json").read_text())
@@ -68,6 +70,10 @@ class Personality:
         if not self.enabled:
             return
         slot = "opening" if event in OPENING else "caution" if event in CAUTION else "result"
+        if self.frequency == "subtle" and slot == "opening":
+            return
+        if self.frequency == "frequent" and slot == "caution" and slot in self.slots:
+            slot = "additional-caution"
         if slot in self.slots:
             return
         message = self.ai_remark if event == "analysis_complete" else None

@@ -57,7 +57,8 @@ def requested_plan(args, config, context, paths, staged_paths, analyze, catalog,
     while True:
         try:
             response = analyze("batch", args, config, context, paths, False,
-                               staged_paths=staged_paths, repair=bool(count))
+                               staged_paths=staged_paths, repair=bool(count),
+                               repair_progress=f"{count}/{attempts}")
         except SchemaError as exc:
             trace(args, "invalid-structure", attempt=count, code=exc.code, field=exc.field)
             raise PlanFailure([PlanIssue(exc.code, str(exc))], count) from exc
@@ -73,7 +74,8 @@ def requested_plan(args, config, context, paths, staged_paths, analyze, catalog,
                               labels.get(exc.category, "The backend did not complete the correction request."))
             raise PlanFailure([*validation.issues, issue], count) from exc
 
-        validation = prepare(response, catalog, has_staged)
+        with args.activity.run("Validating plan", phase="validate"):
+            validation = prepare(response, catalog, has_staged)
         items = response["groups"]
         if protected:
             actual = {item["id"]: item for item in items}

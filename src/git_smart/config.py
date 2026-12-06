@@ -5,66 +5,67 @@ import tomllib
 from pathlib import Path
 
 from .git import SmartError
-from .personality import MODES, SOURCES
+from .settings_registry import SETTINGS, persistent, validate_setting
 
 
 def config_path():
-    return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "git-smart/config.toml"
+    return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config").absolute() / "git-smart/config.toml"
+
+
+def parse_config(contents):
+    try:
+        return tomllib.loads(contents)
+    except (UnicodeError, ValueError) as exc:
+        raise SmartError("Invalid TOML in user configuration.") from exc
 
 
 def read_config():
-    path = config_path()
-    return tomllib.loads(path.read_text()) if path.exists() else {}
-
-
-def personality_settings(override):
     try:
-        config = read_config().get("ui", {})
-        mode = config.get("personality", "agent86")
-        source = config.get("personality_source", "hybrid")
-    except (OSError, ValueError, AttributeError):
-        mode, source = "agent86", "hybrid"
-    return override or (mode if mode in MODES else "agent86"), (
-        source if source in SOURCES else "hybrid"
-    )
+        return parse_config(config_path().read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (UnicodeError, OSError) as exc:
+        raise SmartError("Could not read user configuration.") from exc
 
 
-def settings(action, args):
-    try:
-        config = read_config()
-        general = config.get("general", {})
-        command = config.get("smart" if action == "batch" else f"smart_{action}", {})
-        name = (args.backend or os.getenv("GIT_SMART_BACKEND")
-                or command.get("backend") or general.get("backend", "codex"))
-        options = config.get("backends", {}).get(name, {}).copy()
-        model = args.model or os.getenv("GIT_SMART_MODEL") or command.get("model")
-        if model:
-            options["model"] = model
-        limit = int(os.getenv("GIT_SMART_CONTEXT_BYTES") or general.get("context_bytes", 64000))
-        exclusions = general.get("exclude", [])
-        if limit < 1 or not isinstance(exclusions, list) or not all(isinstance(item, str) for item in exclusions):
-            raise ValueError
-        return name, options, limit, exclusions
-    except (ValueError, TypeError, OSError, AttributeError) as exc:
-        raise SmartError("Invalid user configuration.") from exc
+def effective(config, key, override=None):
+    setting = SETTINGS[key]
+    if override is not None:
+        return validate_setting(key, override), "command line"
+    if setting.env and setting.env in os.environ:
+        try:
+            return validate_setting(key, setting.parse(os.environ[setting.env])), setting.env
+        except SmartError as exc:
+            raise SmartError(f"Invalid value in {setting.env}. {exc}") from exc
+    return persistent(config, key)
 
 
-def batch_settings():
-    try:
-        config = read_config()
-        options = config.get("smart", {})
-        mode = options.get("mode", "interactive")
-        publish = options.get("push", {})
-        enabled = publish.get("enabled", False)
-        include = publish.get("allow_existing_unpublished_commits", False)
-        remote = publish.get("remote", "origin")
-        maximum = options.get("max_commits")
-        repairs = options.get("plan_repair_attempts", 2)
-        if (mode not in ("interactive", "auto") or type(enabled) is not bool
-                or type(include) is not bool or not isinstance(remote, str)
-                or type(repairs) is not int or not 0 <= repairs <= 5
-                or (maximum is not None and (type(maximum) is not int or maximum < 1))):
-            raise ValueError
-        return mode, maximum, enabled, include, remote, repairs
-    except (ValueError, TypeError, OSError, AttributeError) as exc:
-        raise SmartError("Invalid batch configuration.") from exc
+def ui_settings(args, config):
+    return {key.removeprefix("ui."): effective(
+        config, key, getattr(args, setting.flag.replace("-", "_"), None)
+    )[0] for key, setting in SETTINGS.items() if key.startswith("ui.")}
+
+
+def settings(action, args, config):
+    section = "smart" if action == "batch" else f"smart_{action}"
+    name = effective(config, f"{section}.backend", args.backend)[0]
+    if name is None:
+        name = persistent(config, "general.backend")[0]
+    options = {}
+    prefix = f"backends.{name}."
+    for key in SETTINGS:
+        if key.startswith(prefix):
+            value = persistent(config, key)[0]
+            if value is not None:
+                options[key.removeprefix(prefix)] = value
+    model = effective(config, f"{section}.model", args.model)[0]
+    if model:
+        options["model"] = model
+    return name, options, effective(config, "general.context_bytes")[0], persistent(config, "general.exclude")[0]
+
+
+def batch_settings(config):
+    return tuple(persistent(config, key)[0] for key in (
+        "smart.mode", "smart.max_commits", "smart.push.enabled",
+        "smart.push.allow_existing_unpublished_commits", "smart.push.remote", "smart.plan_repair_attempts",
+    ))

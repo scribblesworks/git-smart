@@ -9,12 +9,14 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
-from . import batch, batch_cli, commit, planning, staging, ui
+from . import batch, batch_cli, commit, config_cli, planning, staging, ui
 from .backends import backend
-from .config import batch_settings, personality_settings, settings
+from .activity import Activity
+from .config import batch_settings, read_config, settings, ui_settings
 from .git import Repo, SmartError, decode
 from .models import SchemaError, validate
 from .personality import MODES, Personality
+from .settings_registry import SETTINGS
 from .safety import check_context
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +40,12 @@ def parser(action):
     presentation.add_argument("--personality", choices=MODES, help="set the terminal personality")
     presentation.add_argument("-q", "--quiet", action="store_const", const="silent",
                               dest="personality", help="show essential terminal output")
+    for key, setting in SETTINGS.items():
+        if not key.startswith("ui.") or key == "ui.personality":
+            continue
+        kwargs = ({"action": argparse.BooleanOptionalAction} if setting.kind is bool
+                  else {"choices": setting.choices})
+        options.add_argument("--" + setting.flag, default=None, help=setting.label, **kwargs)
     options.add_argument("--allow-sensitive", action="store_true",
                          help="authorize sending input flagged as sensitive")
     if action == "batch":
@@ -55,7 +63,7 @@ def parser(action):
 
 
 def analyze(action, args, config, context, paths, interactive, guidance="", *,
-            staged_paths=None, repair=False):
+            staged_paths=None, repair=False, repair_progress=""):
     name, options, limit, exclusions = config
     schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
     prompt = f"smart-{action}-repair.md" if repair else f"smart-{action}.md"
@@ -87,9 +95,19 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
         response_schema, instruction = args.presentation.request(response_schema, instruction)
     while True:
         try:
-            raw = provider.analyze(instruction + "\n\n" + payload, response_schema)
+            label = {"add": "Analyzing working tree", "commit": "Generating commit message",
+                     "batch": "Preparing commit plan"}[action]
+            if repair:
+                label = f"Repairing plan ({repair_progress})"
+            details = f"Backend: {name} / timeout: {provider.timeout:g}s"
+            with args.activity.run(label, phase="repair" if repair else action, detail=details) as update:
+                raw = provider.analyze(
+                    instruction + "\n\n" + payload, response_schema,
+                    on_retry=lambda attempt, total: update(f"{details} / retry {attempt}/{total}"),
+                )
             result = args.presentation.separate(raw)
-            validate(result, schema)
+            with args.activity.run("Validating response", phase="validate"):
+                validate(result, schema)
             return result
         except SmartError as exc:
             if action == "batch" and isinstance(exc, SchemaError):
@@ -178,7 +196,8 @@ def smart_add(repo, args, config, interactive):
         path == "." or seed == path or seed.startswith(path + "/") for path in excluded
     )]
     while True:
-        plan = staging.StagePlan.capture(repo, limit, excluded)
+        with args.activity.run("Inspecting working tree", phase="repository"):
+            plan = staging.StagePlan.capture(repo, limit, excluded)
         if not plan.units:
             report(args, {"status": "empty"}, "No unstaged changes to analyze.")
             args.presentation.remark("nothing")
@@ -256,7 +275,8 @@ def smart_add(repo, args, config, interactive):
                 return 130
             if answer == "r":
                 continue
-        staging.stage(repo, plan, chosen, limit)
+        with args.activity.run("Validating and staging patch", phase="stage"):
+            staging.stage(repo, plan, chosen, limit)
         data.update(status="staged", staged_units=sorted(chosen))
         totals = Counter(unit.path for unit in plan.units)
         selected = Counter(unit.path for unit in plan.units if unit.id in chosen)
@@ -278,7 +298,8 @@ def show_commit_output(result, *, silent=False):
 def smart_commit(repo, args, config, interactive):
     guidance = ""
     while True:
-        plan = commit.CommitPlan.capture(repo, args.amend)
+        with args.activity.run("Inspecting staged changes", phase="repository"):
+            plan = commit.CommitPlan.capture(repo, args.amend)
         if not plan.diff and not args.amend:
             report(args, {"status": "empty"}, "Nothing is staged. Use git sa or git add.")
             args.presentation.remark("nothing")
@@ -328,7 +349,7 @@ def smart_commit(repo, args, config, interactive):
             if answer == "r":
                 continue
         output = None if args.json else partial(show_commit_output, silent=args.presentation.silent)
-        head, actual = commit.execute(repo, plan, proposed, output=output)
+        head, actual = ui.active_commit(args.activity, "Committing", repo, plan, proposed, output=output)
         data.update(status="committed", commit=head, message=actual)
         report(args, data, ui.color(f"Commit confirmed: {head[:12]}", 32))
         args.presentation.remark("commit_success")
@@ -336,6 +357,8 @@ def smart_commit(repo, args, config, interactive):
 
 
 def main(action):
+    if action == "batch" and sys.argv[1:2] == ["config"]:
+        return config_cli.main(sys.argv[2:])
     options = parser(action)
     args = options.parse_args()
     if action == "add" and args.yes and (args.all or args.interactive):
@@ -347,18 +370,25 @@ def main(action):
             options.error("--repair-attempts requires a number from 0 to 5")
     terminal = sys.stdin.isatty() and sys.stdout.isatty() and not args.json
     interactive = terminal and not (getattr(args, "yes", False) or args.dry_run)
-    args.presentation = Personality(*personality_settings(args.personality), terminal=terminal)
+    args.presentation = Personality()
     try:
-        config = settings(action, args)
+        user_config = read_config()
+        appearance = ui_settings(args, user_config)
+        args.presentation = Personality(appearance["personality"], appearance["personality_source"],
+                                        terminal=terminal, frequency=appearance["personality_frequency"])
+        args.activity = Activity(appearance, enabled=terminal)
+        config = settings(action, args, user_config)
+        with args.activity.run("Inspecting repository", phase="repository"):
+            repo = Repo()
         if action == "batch":
-            return batch_cli.run(Repo(), args, config, interactive, analyze=analyze,
+            return batch_cli.run(repo, args, config, interactive, analyze=analyze,
                                  local_paths=local_paths,
                                  show_commit_output=partial(show_commit_output, silent=args.presentation.silent),
-                                 defaults=batch_settings(),
+                                 defaults=batch_settings(user_config),
                                  fallback=lambda repo, options: smart_add(
-                                     repo, options, settings("add", options), True))
+                                     repo, options, settings("add", options, user_config), True))
         return {"add": smart_add, "commit": smart_commit}[action](
-            Repo(), args, config, interactive
+            repo, args, config, interactive
         )
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)

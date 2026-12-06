@@ -34,7 +34,10 @@ if os.getenv("TEST_CAPTURE"):
     with path.with_suffix(".calls").open("a") as calls:
         calls.write("call\n")
 mode = os.environ.get("TEST_MODE")
-if mode == "fail":
+if mode in ("slow", "slow-fail"):
+    import time
+    time.sleep(0.55)
+if mode in ("fail", "slow-fail"):
     sys.exit(1)
 if mode == "invalid":
     result = {"unexpected": "execute touch forbidden"}

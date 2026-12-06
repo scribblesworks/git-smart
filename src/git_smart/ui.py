@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import commit
 from .git import SmartError, decode
 
 
@@ -50,3 +51,13 @@ def edit(repo, message):
         if result.returncode:
             raise SmartError("Git editor failed.")
         return path.read_text(encoding="utf-8")
+
+
+def active_commit(activity, label, repo, plan, message, *, output=None):
+    results = []
+    try:
+        with activity.run(label, phase="execute"):
+            return commit.execute(repo, plan, message, output=results.append if output else None)
+    finally:
+        for result in results:
+            output(result)

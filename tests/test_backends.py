@@ -36,7 +36,9 @@ class CompatibleBackendTest(unittest.TestCase):
             "git_smart.backends.base.time.sleep"
         ):
             build.return_value.open.side_effect = TimeoutError
+            retries = Mock()
             with self.assertRaisesRegex(SmartError, "timed out"):
                 OpenAICompatible({"base_url": "https://example.test/v1", "model": "fixture",
-                                  "retries": 1}).analyze("Git context", {})
+                                  "retries": 1}).analyze("Git context", {}, on_retry=retries)
             self.assertEqual(build.return_value.open.call_count, 2)
+            retries.assert_called_once_with(1, 1)

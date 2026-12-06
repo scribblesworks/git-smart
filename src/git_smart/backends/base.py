@@ -7,7 +7,7 @@ from ..git import SmartError
 
 
 class Backend(Protocol):
-    def analyze(self, prompt: str, schema: dict) -> object: ...
+    def analyze(self, prompt: str, schema: dict, *, on_retry=None) -> object: ...
 
 
 class RequestBackend:
@@ -21,13 +21,15 @@ class RequestBackend:
         except (ValueError, TypeError) as exc:
             raise SmartError("Invalid backend timeout or retry count.") from exc
 
-    def analyze(self, prompt, schema):
+    def analyze(self, prompt, schema, *, on_retry=None):
         for attempt in range(self.retries + 1):
             try:
                 return self.request(prompt, schema)
             except (OSError, TimeoutError) as exc:
                 if attempt == self.retries:
                     raise SmartError("AI backend unavailable or request timed out.") from exc
+                if on_retry:
+                    on_retry(attempt + 1, self.retries)
                 time.sleep(min(2 ** attempt, 5))
             except (ValueError, TypeError, KeyError, IndexError) as exc:
                 raise SmartError("AI backend returned an invalid response.") from exc

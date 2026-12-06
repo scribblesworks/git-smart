@@ -1,0 +1,143 @@
+"""Canonical settings shared by runtime loading and local configuration tools."""
+
+import re
+import tomllib
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from .git import SmartError
+from .personality import MODES, SOURCES
+
+BACKENDS = ("codex", "openai_compatible")
+
+
+@dataclass(frozen=True)
+class Setting:
+    kind: type
+    default: object
+    label: str
+    choices: tuple = ()
+    bounds: tuple | None = None
+    env: str = ""
+    flag: str = ""
+    sensitive: bool = False
+    authorization: str = ""
+
+    def parse(self, value):
+        if self.kind is str:
+            return self.validate(value)
+        if self.kind is bool:
+            normalized = value.lower()
+            if normalized in ("true", "false", "1", "0", "yes", "no", "on", "off"):
+                return normalized in ("true", "1", "yes", "on")
+        try:
+            return self.validate(tomllib.loads("value = " + value)["value"])
+        except (ValueError, KeyError) as exc:
+            raise SmartError(f"{self.label} requires a valid {self.kind.__name__}.") from exc
+
+    def validate(self, value):
+        valid = type(value) is self.kind or (self.kind is float and type(value) is int)
+        if valid and self.kind is str:
+            valid = bool(value) and all(char.isprintable() for char in value)
+        if valid and self.kind is list:
+            valid = all(isinstance(item, str) for item in value)
+        if valid and self.choices:
+            if value not in self.choices:
+                raise SmartError(f"{self.label} must be one of: {', '.join(self.choices)}.")
+        if valid and self.bounds:
+            lowest, highest = self.bounds
+            if not lowest <= value <= highest:
+                raise SmartError(f"{self.label} must be between {lowest} and {highest}.")
+        if not valid:
+            raise SmartError(f"{self.label} requires a valid {self.kind.__name__}.")
+        return value
+
+
+def boolean(default, label, env="", flag="", authorization=""):
+    return Setting(bool, default, label, env=env, flag=flag, authorization=authorization)
+
+
+SETTINGS = {
+    "ui.personality": Setting(str, "agent86", "Personality", MODES,
+                             env="GIT_SMART_PERSONALITY", flag="personality"),
+    "ui.personality_source": Setting(str, "hybrid", "Personality source", SOURCES,
+                                    env="GIT_SMART_PERSONALITY_SOURCE", flag="personality-source"),
+    "ui.personality_frequency": Setting(str, "normal", "Personality frequency", ("subtle", "normal", "frequent"),
+                                       env="GIT_SMART_PERSONALITY_FREQUENCY", flag="personality-frequency"),
+    "ui.spinner": boolean(True, "Activity spinner", "GIT_SMART_SPINNER", "spinner"),
+    "ui.terminal_title": boolean(True, "Terminal title animation", "GIT_SMART_TERMINAL_TITLE", "title"),
+    "ui.show_elapsed_time": boolean(True, "Elapsed time", "GIT_SMART_SHOW_ELAPSED_TIME", "elapsed-time"),
+    "general.backend": Setting(str, "codex", "Default backend", BACKENDS, env="GIT_SMART_BACKEND",
+                               flag="backend", authorization="Changes where repository context may be sent."),
+    "general.context_bytes": Setting(int, 64000, "Context limit", bounds=(1, 2**63 - 1),
+                                     env="GIT_SMART_CONTEXT_BYTES"),
+    "general.exclude": Setting(list, [], "Sensitive path patterns", sensitive=True,
+                               authorization="Changes your additional sensitive-path restrictions."),
+    "smart.mode": Setting(str, "interactive", "Batch mode", ("interactive", "auto"),
+                          authorization="Automatic mode can create local commits without prompts."),
+    "smart.max_commits": Setting(int, None, "Commit limit", bounds=(1, 2**63 - 1), flag="max-commits"),
+    "smart.plan_repair_attempts": Setting(int, 2, "Plan repair attempts", bounds=(0, 5), flag="repair-attempts"),
+    "smart.push.enabled": boolean(False, "Publication", authorization="Allows publishing commits to a Git remote."),
+    "smart.push.remote": Setting(str, "origin", "Publication remote", flag="remote",
+                                 authorization="Changes the remote used when publication is enabled."),
+    "smart.push.allow_existing_unpublished_commits": boolean(
+        False, "Publish existing commits", authorization="Can publish earlier local commits without prompting."),
+    "backends.codex.command": Setting(str, "codex", "Codex executable", sensitive=True,
+                                      authorization="Changes the executable used for Codex requests."),
+    "backends.openai_compatible.base_url": Setting(
+        str, None, "Compatible API URL", sensitive=True, authorization="Changes where repository context may be sent."),
+    "backends.openai_compatible.api_key_env": Setting(
+        str, "GIT_SMART_API_KEY", "API credential variable name", sensitive=True,
+        authorization="Changes the environment variable used for API authentication."),
+    "backends.openai_compatible.response_format": Setting(
+        str, "json_schema", "Compatible API response format", ("json_schema", "json_object")),
+}
+for section in ("smart", "smart_add", "smart_commit"):
+    SETTINGS[f"{section}.backend"] = Setting(
+        str, None, "Command backend", BACKENDS, env="GIT_SMART_BACKEND", flag="backend",
+        authorization="Changes where repository context may be sent.",
+    )
+    SETTINGS[f"{section}.model"] = Setting(str, None, "Command model", env="GIT_SMART_MODEL", flag="model")
+for name in BACKENDS:
+    section = f"backends.{name}"
+    SETTINGS[f"{section}.model"] = Setting(str, None, "Backend model")
+    SETTINGS[f"{section}.timeout"] = Setting(float, 120, "Backend timeout", bounds=(0.001, 3600))
+    SETTINGS[f"{section}.retries"] = Setting(int, 0, "Transport retries", bounds=(0, 5))
+
+
+MISSING = object()
+
+
+def get_value(config, key):
+    value = config
+    for part in key.split("."):
+        if not isinstance(value, dict):
+            raise SmartError("A configuration section must be a table.")
+        if part not in value:
+            return MISSING
+        value = value[part]
+    return value
+
+
+def validate_setting(key, value):
+    value = SETTINGS[key].validate(value)
+    if key == "backends.openai_compatible.base_url":
+        try:
+            url = urlsplit(value)
+            if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+                    or url.query or url.fragment):
+                raise ValueError
+        except ValueError as exc:
+            raise SmartError("Use an HTTP(S) endpoint without credentials, query, or fragment.") from exc
+    if key == "backends.openai_compatible.api_key_env" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise SmartError("Use an environment variable name for API authentication.")
+    if key == "smart.push.remote" and not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", value):
+        raise SmartError("Use a Git remote name.")
+    return value
+
+
+def persistent(config, key):
+    value = get_value(config, key)
+    if value is MISSING:
+        return SETTINGS[key].default, "default"
+    return validate_setting(key, value), "user configuration"

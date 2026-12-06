@@ -163,9 +163,10 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
     if not execute or target is None:
         return 3 if info["status"] == "blocked" else 0
     try:
-        if publication.advertised(repo, target) != base:
-            raise SmartError("Remote changed during batch execution. Review the outgoing commits again.")
-        outgoing = publication.outgoing(repo, base, head)
+        with args.activity.run("Validating remote", phase="remote"):
+            if publication.advertised(repo, target) != base:
+                raise SmartError("Remote changed during batch execution. Review the outgoing commits again.")
+            outgoing = publication.outgoing(repo, base, head)
         info["outgoing"] = outgoing
         if not outgoing:
             info.update(status="up_to_date")
@@ -185,7 +186,11 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
                 elif answer in ("l", "q"):
                     info.update(status="left_local")
                     return 0
-        publication.publish(repo, target, base, head, args.set_upstream)
+        publication.publish(
+            repo, target, base, head, args.set_upstream,
+            validation_context=lambda: args.activity.run("Validating remote", phase="remote"),
+            push_context=lambda: args.activity.run(f"Pushing to {target.remote}", phase="push"),
+        )
         info.update(status="pushed")
         return 0
     except SmartError as exc:
@@ -222,19 +227,20 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             if not args.json and not args.presentation.silent:
                 print(f"[{number}/{len(selected)}] {ui.clean(group.message.splitlines()[0])}", flush=True)
             phase = "repository_state"
-            current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
-            if (current != snapshot or repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
-                raise SmartError("Repository changed since the last validated snapshot. Reanalyze.")
-            matched = batch.reconcile(remaining, current)
-            if not set(group.units) <= matched.keys():
-                raise SmartError("Identical remaining hunks cannot be matched safely. Reanalyze.")
-            if group.units:
-                phase = "patch_validation"
-                prepared = staging.stage(repo, current, {matched[key].id for key in group.units},
-                                         limit, capture_result=True)
-            else:
-                prepared = staging.StageResult(repo.git("ls-files", "--stage", "-z"),
-                                               current.staged, False)
+            with args.activity.run(f"Validating patch ({number}/{len(selected)})", phase="stage"):
+                current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
+                if (current != snapshot or repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
+                    raise SmartError("Repository changed since the last validated snapshot. Reanalyze.")
+                matched = batch.reconcile(remaining, current)
+                if not set(group.units) <= matched.keys():
+                    raise SmartError("Identical remaining hunks cannot be matched safely. Reanalyze.")
+                if group.units:
+                    phase = "patch_validation"
+                    prepared = staging.stage(repo, current, {matched[key].id for key in group.units},
+                                             limit, capture_result=True)
+                else:
+                    prepared = staging.StageResult(repo.git("ls-files", "--stage", "-z"),
+                                                   current.staged, False)
             phase = "repository_state"
             for key in group.units:
                 del remaining[key]
@@ -249,8 +255,9 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             if not args.json and not args.presentation.silent and group.units:
                 print(f"  Staged {len(group.units)} unit(s).")
             proposed = regenerate(staged) if prepared.transformed else group.message
-            new_head, message = commit.execute(
-                repo, staged, proposed, output=None if args.json else show_commit_output
+            new_head, message = ui.active_commit(
+                args.activity, f"Committing ({number}/{len(selected)})", repo, staged, proposed,
+                output=None if args.json else show_commit_output,
             )
             item.update(commit=new_head, message=message)
             batch.verify_commit(repo, head, new_head, branch, prepared.entries)
@@ -318,8 +325,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         args.presentation.remark("automatic_start")
     while True:
         branch = repo.git("symbolic-ref", "-q", "HEAD", check=False)
-        snapshot = staging.StagePlan.capture(repo, context_limit, excluded)
-        excluded_paths, staged_exclusions = excluded_changes(repo, snapshot)
+        with args.activity.run("Inspecting working tree", phase="repository"):
+            snapshot = staging.StagePlan.capture(repo, context_limit, excluded)
+            excluded_paths, staged_exclusions = excluded_changes(repo, snapshot)
         warnings = []
         if staged_exclusions:
             warnings.append(batch.warning(
@@ -428,7 +436,8 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
     can_execute = execute and not staged_exclusions and (bool(groups) or push)
     target, base = None, b""
     if push:
-        info, target, base = publication_preview(repo, args, remote, snapshot.head, not can_execute)
+        with args.activity.run("Validating publication target", phase="remote"):
+            info, target, base = publication_preview(repo, args, remote, snapshot.head, not can_execute)
         if info["status"] == "preview":
             blockers = []
             if info["basis"] == "no local tracking ref" and not info["upstream_setup"]:

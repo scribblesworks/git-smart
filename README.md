@@ -1,6 +1,6 @@
 # Git Smart
 
-Git Smart provides two independent commands. `git sa` recommends and stages one group of related changes. `git sc` proposes a Conventional Commit message for the staged changes. Git Smart asks for approval before making changes in an interactive terminal.
+Git Smart provides two independent commands and a batch workflow. `git sa` recommends and stages one group of related changes. `git sc` proposes a Conventional Commit message for the staged changes. Use `git smart` or `git sm` to plan a series of commits. Interactive approval is the default.
 
 ## Install
 
@@ -11,7 +11,7 @@ cd ~/git/git-smart
 ./install.sh
 ```
 
-The installer links `git-smart-add` and `git-smart-commit` into `~/.local/bin`, registers the global aliases `sa`, `sc`, `smart-add`, and `smart-commit`, and creates the user configuration if it is absent. The links point to this checkout. Keep it at the same location. The installer stops if a destination link or global alias conflicts with an existing one.
+The installer links `git-smart-add`, `git-smart-commit`, and `git-smart-batch` into `~/.local/bin`, registers the global aliases `sa`, `sc`, `smart-add`, `smart-commit`, `smart`, and `sm`, and creates the user configuration if it is absent. The links point to this checkout. Keep it at the same location. The installer stops if a destination link or global alias conflicts with an existing one.
 
 The aliases use absolute launcher paths through `$HOME`. To run the launchers directly, add `$HOME/.local/bin` to your shell's `PATH` if necessary.
 
@@ -93,23 +93,152 @@ Keep the session available while the token refreshes.
 
 The command uses native Git commit behavior for authorship, hooks, and signing. The generated message supplies the commit text, so Git's template is skipped. `--amend` compares the index with the previous commit's parent and warns if a local remote-tracking ref contains HEAD. Remote-tracking refs reflect the last fetch. Git Smart does not contact Git remotes.
 
+## Plan a batch with Git Smart
+
+```sh
+git sa
+git sc
+git sm --dry-run
+git sm
+git sm --auto --max-commits 3
+git sm --auto
+git sm --auto --exclude litellm/
+```
+
+Git Smart uses one planning request for the eligible changes and provisional
+commit messages. The plan lists dependencies, files, and staging units. In
+the approval menu, use `A` to execute eligible groups, `I` to approve groups
+individually, or `S 2 1` to select and order groups while preserving prerequisites.
+Use `D 2` to inspect the second group's diff and warnings, `E 2` to edit its
+message, `R` to reanalyze, or `Q` to cancel. Use `--verbose` to show warning
+details in the initial plan.
+
+For example, the plan can split independent changes in the same file:
+
+```text
+Analyzing working tree and preparing commit plan (codex)…
+
+Found 2 logical change group(s).
+[1] fix(auth): preserve sessions during refresh
+    'auth.py' (1 of 2 hunks)
+[2] chore(logging): simplify diagnostics
+    'auth.py' (1 of 2 hunks)
+2 group(s) without review-required warnings.
+```
+
+In automatic mode, Git Smart skips review-required groups and their dependents.
+An existing staged diff can belong to the first commit only. If the batch
+cannot commit that staged diff, it leaves the index alone and skips work that
+could mix with it. If an excluded path is already staged, the batch stops for
+manual index review.
+
+### Warnings
+
+| Severity | Batch behavior |
+| --- | --- |
+| `INFO` | Gives context. |
+| `ADVISORY` | Explains a concern and permits automatic execution. |
+| `REVIEW_REQUIRED` | Requires explicit approval through individual or selected-group review. |
+| `BLOCKING` | Identifies a deterministic restriction. The model and approval menu cannot override it. |
+
+Warnings have codes, categories, and any applicable group and unit IDs.
+A sensitive unstaged path can be withheld while independent paths are
+processed locally. A sensitive staged diff or a sensitive commit subject can
+block the planning request. Use only trusted providers and review what you
+authorize with `--allow-sensitive`.
+
+### Validation and recovery
+
+The batch matches remaining hunks against each fresh Git diff by file and
+changed lines. It recalculates offsets for the current index. If it cannot
+match the changes uniquely, it stops and asks you to reanalyze. Before each
+commit it compares the real staged patch and index entries with the validated
+temporary index. It reuses the planned message when they match. If a Git clean
+filter changed an untracked file during staging, Git Smart requests a new
+message from the staged diff and stops for review if the response has warnings.
+
+The batch validates one staging operation at a time. It stops if a hook or
+concurrent operation changes the expected commit tree, index, HEAD, or
+remaining in-scope changes. Native Git hooks can change repository files as
+usual. There is a brief handoff between the last validation and native Git
+taking control, so run the batch without concurrent writers. A commit that
+already succeeded stays in the repository. If a commit fails, inspect the
+staged changes with `git diff --cached` and run `git sm` again for a fresh plan.
+
+### Publish after a batch
+
+```sh
+git sm --auto --push
+git sm --auto --push --exclude litellm/
+git sm --dry-run --push
+```
+
+Publication is off by default. If enabled, Git Smart pushes once after the
+batch. The remote defaults to `origin`. Set `--remote NAME` if the branch
+tracks a different remote. The upstream determines the destination branch,
+including when it differs from the local name. Use `--set-upstream` to
+authorize remote branch creation. After a verified push, Git Smart uses
+Git to set local tracking for a branch with no upstream.
+
+Interactive mode previews outgoing commits and asks whether to push.
+Automatic mode requires `--include-existing-commits` if the push would
+include commits from before this run. Before and after the batch, Git Smart
+checks the remote's advertised tip and validates that it is a known ancestor.
+If your local repository lacks the required remote history, inspect it and
+fetch manually. A dry run uses local tracking information only. It cannot
+confirm live divergence, credentials, or branch existence.
+
+The push uses one explicit branch refspec pinned to the verified commit.
+It honors Git authentication and pre-push hooks. Git Smart uses Git's normal
+non-fast-forward protection if the remote changes after validation. Failed
+operations, an unresolved staged index, or sensitive paths withheld by the
+safety check prevent publication. Independent groups skipped for semantic
+review or by explicit exclusion can remain local. A refused or failed push
+returns exit status `3` and preserves the local commits. Use `--no-push` to
+override a configured publication default.
+
+### Batch configuration
+
+Set these in the trusted user configuration. Command-line flags take
+precedence over these settings. A non-interactive run plans by default unless
+you request or configure automatic mode. An explicit `--interactive` selects
+the approval workflow when a terminal is available.
+
+```toml
+[smart]
+mode = "interactive"  # or "auto"
+# max_commits = 3
+# backend = "openai_compatible"
+
+[smart.push]
+enabled = false
+remote = "origin"
+allow_existing_unpublished_commits = false
+```
+
 ## Command reference
 
 | Option | Commands | Behavior |
 | --- | --- | --- |
-| `-h`, `--help` | Both launchers | Show usage. Use `git sa -h` or `git sc -h` if Git intercepts `--help` for its manual lookup. |
-| `--dry-run` | Both | Perform analysis only. Takes precedence over `--yes`. |
+| `-h`, `--help` | All launchers | Show usage. Use `git sa -h` or `git sc -h` or `git sm -h` if Git intercepts `--help` for its manual lookup. |
+| `--dry-run` | All | Perform analysis only. Takes precedence over `--yes`. |
 | `--yes` | Both | Execute the recommendation only when there are no warnings and safety checks pass. |
-| `--json` | Both | Write one result to stdout. Use `--yes` to authorize execution. Progress and errors go to stderr. |
-| `--backend NAME` | Both | Select `codex` or `openai_compatible`. |
-| `--model NAME` | Both | Set the model for this invocation. |
-| `--allow-sensitive` | Both | Permit transmission of content that matches the sensitive path or content checks. Review it first. |
-| `--verbose`, `--debug` | Both | Show payload size and path count. Debug also shows the configured size limit. |
+| `--json` | All | Write one result to stdout. Use `--yes` with add or commit, or `--auto` with batch, to authorize execution. Progress and errors go to stderr. |
+| `--backend NAME` | All | Select `codex` or `openai_compatible`. |
+| `--model NAME` | All | Set the model for this invocation. |
+| `--allow-sensitive` | All | Permit transmission of content that matches the sensitive path or content checks. Review it first. |
+| `--verbose`, `--debug` | All | Show payload size and path count. Debug also shows the configured size limit. |
 | `[PATH ...]` | Add | Give the model starting paths. The full eligible change set remains in scope. |
 | `--all` | Add | Show details for every group. All groups are selectable by number by default. |
 | `--interactive` | Add | Open the unit selector before approval. |
-| `--exclude PATH` | Add | Skip a literal file or directory in analysis and staging. Repeat for multiple paths. |
+| `--exclude PATH` | Add, batch | Skip a literal file or directory in analysis and staging. Repeat for multiple paths. |
 | `--amend` | Commit | Explicitly amend HEAD. |
+| `--auto`, `--interactive` | Batch | Select automatic execution or interactive batch approval. |
+| `--max-commits N` | Batch | Set a maximum number of commits in this run. |
+| `--push`, `--no-push` | Batch | Enable or disable publication. |
+| `--remote NAME` | Batch | Override the publication remote. |
+| `--include-existing-commits` | Batch | Permit automatic publication of existing unpublished commits. |
+| `--set-upstream` | Batch | Permit remote branch creation and configure upstream tracking. |
 
 `--all` and `--interactive` cannot be used with `--yes`. Without an interactive terminal, the default is analysis only. Exit status is `0` for successful analysis or execution, `1` for no eligible work, `2` for an error, and `130` for cancellation.
 
@@ -181,7 +310,7 @@ For another service, use that service's chat completions base URL. Change `respo
 
 ## Safety, privacy, and limitations
 
-- Smart add sends the staged diff, candidate patches, eligible untracked text, paths, and your starting paths. Smart commit sends the staged diff, staged paths, recent commit subjects, amend status, and any regeneration guidance. Binary contents are omitted from model input. The application keeps no persistent analysis cache.
+- Smart add sends the staged diff, candidate patches, eligible untracked text, paths, and your starting paths. Smart commit sends the staged diff, staged paths, recent commit subjects, amend status, and any regeneration guidance. The batch planner sends eligible staged and unstaged context and recent commit subjects in one request. Binary contents are omitted from model input. The application keeps no persistent analysis cache.
 - Sensitive path patterns and content checks run before transmission, including in dry runs. These checks can miss secrets. Treat source code, paths, and commit history as data that may require review before transmission. The backend can have its own retention policy.
 - Git Smart validates structure, references, repository state, and Git patch applicability. The model advises on semantic grouping. It cannot guarantee that a proposed commit builds, passes tests, or is logically complete.
 - Staging validates the selected patch in a temporary index. It checks the resulting index entries, obtains Git's index lock, rechecks the original state, and atomically replaces the original index. Git objects can be written during validation even if the index update fails.
@@ -216,7 +345,7 @@ sh -n uninstall.sh
 git diff --check
 ```
 
-The tests use temporary repositories and homes. They use mocked backends and make no AI requests. To see the interactive test transcript, run:
+The tests use temporary repositories, homes, and bare remotes. They use mocked backends and make no AI requests. To see the interactive test transcript, run:
 
 ```sh
 GIT_SMART_SHOW_DEMO=1 python3 -m unittest discover -s tests -v

@@ -22,3 +22,13 @@ response_format = "json_object"
 
 [smart_commit]
 # backend = "codex"
+
+[smart]
+mode = "interactive"
+# max_commits = 3
+# backend = "openai_compatible"
+
+[smart.push]
+enabled = false
+remote = "origin"
+allow_existing_unpublished_commits = false

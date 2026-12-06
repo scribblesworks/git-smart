@@ -15,11 +15,12 @@
 - Apply staging patches to a temporary index. Validate the full result and compare the live index with the analyzed index while holding Git's index lock.
 - Keep working-tree files intact during staging. Preserve existing staged changes and reject stale plans.
 - Use native Git commit behavior for hooks, signing, and authorship. Require an explicit amend request.
-- Never push from application code.
+- Publish only from the batch command when explicitly enabled by a flag or trusted user configuration. Use one verified branch refspec and honor native pre-push hooks. Never force push or publish after batch safety failures.
+- Reconcile remaining batch units against each fresh index and working tree. Stop when matching is ambiguous or the approved patch, commit tree, or branch changes unexpectedly.
 
 ## Development and testing
 
 - Inspect relevant code and tests before editing. Keep changes small and preserve existing work.
-- Use temporary repositories and mocked AI backends for automated tests. Use a temporary home and isolated Git configuration for installation tests.
+- Use temporary repositories and mocked AI backends for automated tests. Use a temporary home and isolated Git configuration for installation tests. Use local temporary bare repositories for publication tests.
 - Run the test suite with `python3 -m unittest discover -s tests -v` once the suite exists.
 - Review staged changes before committing, and use Conventional Commits after the initial commit.

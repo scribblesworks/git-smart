@@ -252,7 +252,7 @@ def indices(numbers, size):
     return result if len(set(result)) == len(result) and all(0 <= n < size for n in result) else None
 
 
-def main_menu(view, eligible):
+def main_menu(view, eligible, *, save=False):
     actions = []
     if eligible:
         actions.append(("A", f"Execute eligible commits ({eligible})"))
@@ -261,6 +261,8 @@ def main_menu(view, eligible):
         actions.append(("W", "Review warnings"))
     actions.extend((("D", "Inspect diff"), ("E", "Edit commit message"),
                     ("R", "Reanalyze changes"), ("Q", "Cancel")))
+    if save:
+        actions.insert(-1, ("V", "Save and exit"))
     view.out.actions(actions)
     view.out.text("Enter a group number to inspect it.")
     view.out.blank()
@@ -269,13 +271,13 @@ def main_menu(view, eligible):
 class Review:
     """Keep decisions independent of the stack of rendered views."""
 
-    def __init__(self, repo, groups, view, maximum, screens, verbose):
+    def __init__(self, repo, groups, view, maximum, screens, verbose, *, saved=None, save=None, on_execute=None):
         self.repo, self.groups, self.view = repo, groups, view
         self.screens, self.maximum, self.verbose = screens, maximum, verbose
         self.stack = [("plan", None)]
-        self.selected = groups
-        self.approved = set()
-        self.skipped = set()
+        self.selected, self.skipped, self.approved = saved if saved is not None else (groups, set(), set())
+        self.save = save
+        self.on_execute = on_execute
         self.notice = ""
 
     def ask(self, render, label, default="b"):
@@ -335,13 +337,23 @@ class Review:
             self.view.plan(decisions, approved=self.approved, verbose=self.verbose)
             if self.selected != self.groups:
                 self.render_order()
-            main_menu(self.view, eligible)
+            main_menu(self.view, eligible, save=self.save is not None)
 
         answer = self.ask(render, "Selection [Q]: ", "q")
         action, *numbers = answer or ["q"]
         if action in ("q", "r") and not numbers:
             return action, set()
+        if action == "v" and self.save is not None and not numbers:
+            try:
+                with self.screens.suspended():
+                    self.save(self.selected, self.skipped, self.approved)
+                return "saved", set()
+            except SmartError as exc:
+                self.notice = str(exc)
+                return None
         if action == "a" and eligible and not numbers:
+            if self.on_execute is not None:
+                self.on_execute(self.selected, self.skipped, self.approved)
             return [group for group in self.selected if group.id not in self.skipped], self.approved
         if action == "i" and not numbers:
             remaining = [group for group in self.selected if group.id not in self.skipped and not group.blocked]
@@ -525,6 +537,6 @@ class Review:
                 self.group(kind, payload)
 
 
-def approve(repo, groups, view, maximum, *, style="screen", verbose=False, diff=None):
+def approve(repo, groups, view, maximum, *, style="screen", verbose=False, diff=None, saved=None, save=None, on_execute=None):
     with Screens(style, diff=diff) as screens:
-        return Review(repo, groups, view, maximum, screens, verbose).run()
+        return Review(repo, groups, view, maximum, screens, verbose, saved=saved, save=save, on_execute=on_execute).run()

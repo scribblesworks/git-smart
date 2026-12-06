@@ -135,7 +135,7 @@ class ScreenTest(test_git_smart.GitFixture):
         first = session.read(prompt)
         self.assertIn(MOUSE_ON, first)
         self.assertIn("Lines 1–", viewport(first))
-        self.assertIn("Keys A I S W D E R Q", viewport(first))
+        self.assertIn("Keys A I S W D E R V Q", viewport(first))
         for sequence, line in (("\x1b[B", 2), ("\x1b[<65;1;1M", 5), ("\x1b[<64;1;1M", 2),
                                ("\x1b[A", 1), ("\x1b[6~", 7), ("\x1b[5~", 1)):
             session.send(sequence, newline=False)

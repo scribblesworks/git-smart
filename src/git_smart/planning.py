@@ -91,7 +91,7 @@ def requested_plan(args, config, context, paths, staged_paths, analyze, catalog,
             if (count or validation.normalized) and not args.json and not args.presentation.silent:
                 suffix = " Identical references within a group were collapsed." if validation.normalized else ""
                 print("Plan validation passed." + suffix, file=sys.stderr, flush=True)
-            return validation, count
+            return validation, count, response
         if count == attempts:
             raise PlanFailure(validation.issues, count)
         if not count:

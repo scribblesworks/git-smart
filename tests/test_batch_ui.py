@@ -248,4 +248,4 @@ class BatchUIIntegrationTest(test_git_smart.GitFixture):
             self.assertIn("Advisory: Expands", output)
             self.assertNotIn("Mission briefing", output)
             self.assertNotIn("identified the suspects.\nActivate the Cone", output)
-        self.assertEqual(self.capture.with_suffix(".calls").read_text().splitlines(), ["call"] * 3)
+        self.assertEqual(self.capture.with_suffix(".calls").read_text().splitlines(), ["call"])

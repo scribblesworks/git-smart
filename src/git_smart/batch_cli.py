@@ -4,15 +4,26 @@ import argparse
 import json
 import sys
 from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
 
-from . import batch, batch_view, commit, planning, publication, staging, ui
+from . import batch, batch_view, commit, planning, publication, recovery, session, staging, ui
+from .config import reasoning
 from .git import SmartError, decode
-from .safety import safe_path
+from .models import SchemaError, validate
+from .safety import check_context, safe_path
 from .terminal import external
 from .screens import Screens
 
 
+ROOT = Path(__file__).resolve().parents[2]
+STALE_SESSION = "Saved session is stale. Reanalyze with git sm or clear it with git sm session clear."
+
+
 def add_options(options):
+    drafts = options.add_mutually_exclusive_group()
+    drafts.add_argument("--resume", action="store_true", help="resume the saved draft for this worktree")
+    drafts.add_argument("--replan", action="store_true", help="request a fresh AI plan instead of reusing cached analysis")
     execution = options.add_mutually_exclusive_group()
     execution.add_argument("--auto", action="store_true", help="skip Git Smart approvals (native signing and authentication may still prompt)")
     execution.add_argument("--interactive", action="store_true", help="override the configured automatic mode")
@@ -107,7 +118,7 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
         return 3
 
 
-def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate):
+def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate, *, journal=None, recovered=None, publish_target=None):
     remaining = {unit.id: unit for unit in snapshot.units}
     pending = {group.id: {"id": group.id, "status": "pending"} for group in groups}
     data["results"] = list(pending.values())
@@ -126,6 +137,17 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             runnable.append(group)
         else:
             pending[group.id].update(status="skipped", reason=batch_view.STATUS[status])
+    if recovered is not None:
+        remaining = recovered
+        pending = journal.data["results"]
+        data["results"] = list(pending.values())
+        done = {key for key, item in pending.items() if item["status"] == "committed"}
+        by_id = {group.id: group for group in groups}
+        runnable = [by_id[key] for key in journal.data["queue"] if key not in done]
+    elif journal is not None and (runnable or publish_target is not None):
+        journal.begin(repo, branch, snapshot, runnable, pending, publish_target)
+    if journal is not None and journal.data is None:
+        journal = None
     if runnable and not args.json and not args.presentation.silent:
         ui.Display().heading("Executing " + ui.count_label(len(runnable), "eligible commit"), blank=True)
     for number, group in enumerate(runnable, 1):
@@ -137,34 +159,56 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
                 out.text(group.message.splitlines()[0], prefix=f"[{number}/{len(runnable)}] ",
                          role="subject", prefix_role="key")
             phase = "repository_state"
-            with args.activity.run(f"Validating patch ({number}/{len(runnable)})"):
-                current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
-                if (current != snapshot or repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
-                    raise SmartError("Repository changed since the last validated snapshot. Reanalyze.")
-                matched = batch.reconcile(remaining, current)
-                if not set(group.units) <= matched.keys():
-                    raise SmartError("Identical remaining hunks cannot be matched safely. Reanalyze.")
-                if group.units:
-                    phase = "patch_validation"
-                    prepared = staging.stage(repo, current, {matched[key].id for key in group.units},
-                                             limit, capture_result=True)
-                else:
-                    prepared = staging.StageResult(repo.git("ls-files", "--stage", "-z"),
-                                                   current.staged, False)
-            phase = "repository_state"
-            for key in group.units:
-                del remaining[key]
-            staged = commit.CommitPlan.capture(repo, False)
-            if (not staged.diff or staged.head != head or staged.branch != branch
-                    or staged.diff != prepared.diff
-                    or repo.git("ls-files", "--stage", "-z") != prepared.entries):
-                raise SmartError("Actual index differs from the approved staging result. Reanalyze.")
-            # Exact match against the index produced by the approved patches
-            # binds the provisional message to these actual staged changes.
-            batch.reconcile(remaining, staging.StagePlan.capture(repo, limit, snapshot.excluded))
-            if not args.json and not args.presentation.silent and group.units:
-                ui.Display().text("Staged " + ui.count_label(len(group.units), "unit") + ".", prefix="    ")
-            proposed = regenerate(staged) if prepared.transformed else group.message
+            retrying_commit = (journal is not None and journal.data["phase"] == "commit"
+                               and journal.data["current"] == group.id)
+            if retrying_commit:
+                staged = commit.CommitPlan.capture(repo, False)
+                entries = repo.git("ls-files", "--stage", "-z")
+                if session.checksum(entries) != journal.data["entries"] or staged.head != head or staged.branch != branch:
+                    raise SmartError("The staged index differs from the commit checkpoint.")
+                if recovery.repository_state(repo, branch, staging.StagePlan.capture(repo, limit, snapshot.excluded)) != journal.data["expected"]:
+                    raise SmartError("The repository changed after the interrupted commit was reviewed.")
+                prepared = staging.StageResult(entries, staged.diff, False)
+                proposed = journal.data["message"]
+            else:
+                if journal is not None:
+                    journal.staging(group)
+                with args.activity.run(f"Validating patch ({number}/{len(runnable)})"):
+                    current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
+                    if (current != snapshot or repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
+                        raise SmartError("Repository changed since the last validated snapshot. Reanalyze.")
+                    matched = batch.reconcile(remaining, current)
+                    if not set(group.units) <= matched.keys():
+                        raise SmartError("Identical remaining hunks cannot be matched safely. Reanalyze.")
+                    if group.units:
+                        phase = "patch_validation"
+                        prepared = staging.stage(repo, current, {matched[key].id for key in group.units},
+                                                 limit, capture_result=True)
+                    else:
+                        prepared = staging.StageResult(repo.git("ls-files", "--stage", "-z"),
+                                                       current.staged, False)
+                phase = "repository_state"
+                for key in group.units:
+                    del remaining[key]
+                staged = commit.CommitPlan.capture(repo, False)
+                if (not staged.diff or staged.head != head or staged.branch != branch
+                        or staged.diff != prepared.diff
+                        or repo.git("ls-files", "--stage", "-z") != prepared.entries):
+                    raise SmartError("Actual index differs from the approved staging result. Reanalyze.")
+                # Exact match against the index produced by the approved patches
+                # binds the provisional message to these actual staged changes.
+                batch.reconcile(remaining, staging.StagePlan.capture(repo, limit, snapshot.excluded))
+                if not args.json and not args.presentation.silent and group.units:
+                    ui.Display().text("Staged " + ui.count_label(len(group.units), "unit") + ".", prefix="    ")
+                if journal is not None and prepared.transformed:
+                    raise SmartError("A Git filter changed the selected content. Review the staged changes and reanalyze.")
+                proposed = regenerate(staged) if prepared.transformed else group.message
+                if journal is not None:
+                    candidate = staging.StagePlan.capture(repo, limit, snapshot.excluded)
+                    if (candidate.index != staged.index or candidate.staged != staged.diff
+                            or candidate.head != staged.head):
+                        raise SmartError("The index changed before the commit checkpoint.")
+                    journal.committing(repo, branch, candidate, group, prepared.entries, proposed)
             if not args.json and not args.presentation.silent:
                 ui.Display().text("Creating commit…", prefix="    ")
             new_head, message = ui.create_commit(
@@ -183,12 +227,18 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
                     or repo.git("ls-files", "--stage", "-z") != prepared.entries):
                 raise SmartError("HEAD or the index changed after the commit. Reanalyze.")
             batch.reconcile(remaining, snapshot)
+            if journal is not None:
+                journal.committed(repo, branch, snapshot, group.id, new_head, message)
         except KeyboardInterrupt:
+            if journal is not None:
+                journal.failed("Interrupted", repo)
             if item["status"] != "committed":
                 item.update(status="pending", reason="interrupted")
             data.update(status="interrupted", error="Batch interrupted. Review the current Git state.")
             return 130, repo.revision("HEAD"), done
         except (SmartError, OSError) as exc:
+            if journal is not None:
+                journal.failed("Git commit" if journal.data["phase"] == "commit" else "Staging or validation", repo)
             error = str(exc) if isinstance(exc, SmartError) else "A required Git file or executable could not be accessed."
             if item["status"] != "committed":
                 item.update(status="failed", reason=error)
@@ -218,21 +268,73 @@ def excluded_changes(repo, snapshot):
     return sorted(staged | tracked | untracked), sorted(staged)
 
 
-def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_output, defaults, fallback):
+def run(repo, args, config, interactive, **options):
+    with ExitStack() as locks:
+        return run_batch(repo, args, config, interactive, locks, **options)
+
+
+def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, show_commit_output, defaults, fallback):
     mode, limit_commits, push_config, include_config, remote_config, repairs = defaults
     if args.repair_attempts is not None:
         repairs = args.repair_attempts
-    auto = args.auto or (not args.interactive and mode == "auto")
+    auto = args.auto or (not args.resume and not args.interactive and mode == "auto")
     interactive = interactive and not auto
     execute = not args.dry_run and (auto or interactive)
     push = push_config if args.push is None else args.push
     remote = args.remote or remote_config
     include = args.include_existing_commits or include_config
     maximum = args.max_commits if args.max_commits is not None else limit_commits
+    options = {"backend": config[0], "model": config[1].get("model"),
+               "effort": reasoning(args.user_config, config[0], "batch", args)[0], "maximum": maximum}
     excluded = tuple(dict.fromkeys(local_paths(repo, args.exclude)))
     context_limit = config[2]
+    store = session.Store(repo)
+    cache = session.Store(repo, session.CACHE)
+    refresh = args.replan
+    draft = store.read_checked() if args.resume else None
+    previous_draft = draft
+    interrupted = None
+    if not args.resume:
+        try:
+            interrupted = store.read_checked()
+        except (SmartError, OSError):
+            interrupted = None
+        if execute and interrupted and interrupted.get("execution") is not None:
+            if not interactive:
+                raise SmartError("A previous execution needs recovery. Use git sm session status or git sm --resume.")
+            draft = previous_draft = interrupted
+    if args.resume and draft is None:
+        if args.session_status:
+            print("No saved session for this worktree.")
+            return 0
+        raise SmartError("No saved session for this worktree.")
+    if draft is not None:
+        if args.allow_sensitive:
+            raise SmartError("Saved sessions cannot be resumed with --allow-sensitive.")
+        if args.exclude and excluded != tuple(draft["excluded"]):
+            raise SmartError("Exclusions differ from the saved session. Reanalyze or use its saved exclusions.")
+        excluded = tuple(draft["excluded"])
+        saved_options = draft["options"]
+        if args.max_commits is not None and args.max_commits != saved_options["maximum"]:
+            raise SmartError("Explicit maximum conflicts with the saved plan. Omit it or start a new analysis.")
+        if any(value is not None and value != saved_options[key] for key, value in (
+                ("backend", args.backend), ("model", args.model), ("effort", args.effort))):
+            print("Generation overrides apply to new analysis. Continuing with the validated saved plan.", file=sys.stderr)
+        maximum = saved_options["maximum"]
     if auto and execute:
         args.presentation.remark("automatic_start")
+    schema = (ROOT / "schemas/smart-batch.json").read_bytes()
+    prompt = (ROOT / "prompts/smart-batch.md").read_bytes()
+    material = session.material(store, config, args.warning_policy, schema.hex(), prompt.hex())
+    if draft is not None and draft.get("execution") is not None:
+        recovered = resume_execution(repo, args, config, interactive, auto, execute, locks, store, draft,
+                                     material, schema, excluded, show_commit_output, maximum, remote, push)
+        if recovered is not None:
+            return recovered
+        draft = None
+        refresh = True
+        excluded = tuple(dict.fromkeys(local_paths(repo, args.exclude)))
+        maximum = options["maximum"]
     while True:
         branch = repo.git("symbolic-ref", "-q", "HEAD", check=False)
         with args.activity.run("Inspecting working tree"):
@@ -256,6 +358,17 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             ))
         groups, ungrouped = [], set()
         repaired = 0
+        response, saved, state = None, None, None
+        if draft is not None and (staged_exclusions or not (visible or snapshot.staged)):
+            store.consume(draft)
+            raise SmartError("Saved session is stale and was removed. Review staged changes or reanalyze.")
+        if (staged_exclusions or not (visible or snapshot.staged)) and not args.allow_sensitive:
+            try:
+                cache.remove_cache()
+                if interrupted and interrupted.get("execution") is None and tuple(interrupted["excluded"]) == excluded:
+                    store.consume(interrupted)
+            except (SmartError, OSError):
+                pass
         catalog = batch.UnitCatalog(snapshot.units, visible, excluded)
         if not staged_exclusions and (visible or snapshot.staged):
             context = snapshot.context([])
@@ -267,25 +380,110 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             context["unassignable_units"] = sorted(catalog.conflicts)
             context["recent_subjects"] = decode(repo.git("log", "-12", "--format=%s", check=False)) if snapshot.head else ""
             paths = [*snapshot.staged_paths, *(unit.path for unit in visible)]
-            try:
-                validation, repaired = planning.requested_plan(
-                    args, config, context, paths, snapshot.staged_paths, analyze, catalog, repairs
-                )
-            except planning.PlanFailure as exc:
-                if not interactive:
-                    raise
-                print(f"Error: {exc}", file=sys.stderr, flush=True)
-                args.presentation.remark("backend_failure")
-                answer = ui.ask("[R] Reanalyze  [S] Single-group smart add  [Q] Cancel [Q]: ", "q").lower()
-                if answer == "r":
-                    continue
-                if answer == "s":
-                    add_args = argparse.Namespace(**vars(args))
-                    add_args.yes = add_args.all = add_args.interactive = False
-                    add_args.paths = []
-                    return fallback(repo, add_args)
-                return 130
+            state = session.fingerprint(branch, snapshot, context, material)
+            if (draft is None and interrupted and interrupted.get("execution") is None and (
+                    any(interrupted["state"].get(key) != state[key] for key in ("branch", "head", "index", "material"))
+                    or (tuple(interrupted["excluded"]) == excluded and interrupted["state"] != state))):
+                store.consume(interrupted)
+                interrupted = None
+            cached = None
+            validation = None
+            if not args.allow_sensitive:
+                try:
+                    cached = cache.read_checked()
+                    if cached and cached["state"] != state:
+                        cache.consume(cached)
+                        cached = None
+                except (SmartError, OSError):
+                    pass
+            reused = draft or (cached if not refresh and cached and cached["state"] == state else None)
+            if reused is not None:
+                problem = session.changed(reused.get("state"), state)
+                if problem:
+                    store.consume(draft)
+                    raise SmartError(f"Saved session is stale and was removed. {problem}")
+                payload = json.dumps({"user_guidance": "", "untrusted_repository_data": context})
+                check_context(payload, paths, snapshot.staged_paths, context_limit, config[3], False)
+                response = reused.get("plan")
+                try:
+                    validate(response, json.loads(schema))
+                    validation = batch.prepare(response, catalog, bool(snapshot.staged), args.warning_policy)
+                    if validation.issues:
+                        raise planning.PlanFailure(validation.issues, 0)
+                except (SchemaError, planning.PlanFailure) as exc:
+                    if draft is not None:
+                        store.consume(draft)
+                        raise SmartError("The saved plan is invalid and was removed. Reanalyze.") from exc
+                    if cached is not None:
+                        cache.consume(cached)
+                        cached = None
+                    validation = None
+                if validation is not None and not args.json and not args.presentation.silent:
+                    print("Reused the saved plan." if draft is not None else "Reused the cached analysis.")
+            if validation is None:
+                try:
+                    validation, repaired, response = planning.requested_plan(
+                        args, config, context, paths, snapshot.staged_paths, analyze, catalog, repairs
+                    )
+                except planning.PlanFailure as exc:
+                    if not interactive:
+                        raise
+                    print(f"Error: {exc}", file=sys.stderr, flush=True)
+                    args.presentation.remark("backend_failure")
+                    answer = ui.ask("[R] Reanalyze  [S] Single-group smart add  [Q] Cancel [Q]: ", "q").lower()
+                    if answer == "r":
+                        refresh = True
+                        continue
+                    if answer == "s":
+                        add_args = argparse.Namespace(**vars(args))
+                        add_args.yes = add_args.all = add_args.interactive = False
+                        add_args.paths = []
+                        return fallback(repo, add_args)
+                    return 130
+                if not args.allow_sensitive:
+                    try:
+                        cache.save(session.plan_record(response, state, excluded, options), cached)
+                    except (SmartError, OSError):
+                        # A busy worktree, private content, or unwritable metadata
+                        # must not keep a valid in-memory plan from being reviewed.
+                        pass
+            elif reused is not None:
+                options = {**reused["options"], "maximum": maximum}
             groups, ungrouped = validation.groups, validation.ungrouped
+        original = {group.id: (group.message, session.approval(group, state))
+                    for group in groups} if state is not None else {}
+        if draft is not None:
+            try:
+                saved = session.restore(draft, groups, original)
+            except SmartError as exc:
+                store.consume(draft)
+                raise SmartError("Saved review decisions are invalid. The draft was removed.") from exc
+            if args.session_status:
+                print(f"Saved session: ready to resume · {len(saved[0])} selected · "
+                      f"{len(saved[1])} skipped · {len(saved[2])} approved")
+                print(f"Saved at: {draft['saved_at']}")
+                print(ui.clean(f"Saved planning options: {saved_options['backend']} · "
+                               f"{saved_options['model'] or 'default model'} · effort {saved_options['effort']}"))
+                review_count = sum(group.review and not group.blocked and group.id not in saved[1]
+                                   and group.id not in saved[2] for group in saved[0])
+                print(f"Groups requiring review: {review_count}")
+                if saved_options["maximum"] is not None:
+                    print(f"Maximum commits: {saved_options['maximum']}")
+                if excluded:
+                    print("Excluded paths: " + ", ".join(ui.filename(path) for path in excluded))
+                print("Working tree and index match the saved session.")
+                return 0
+
+        def save(selection, skipped, approved):
+            if staging.StagePlan.capture(repo, context_limit, excluded) != snapshot or (
+                    repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
+                raise SmartError("Repository changed during review. Reanalyze before saving.")
+            record = session.record(groups, response, selection, skipped, approved, original, state, excluded, options)
+            record["catalog"] = {ref: {"id": unit.id, "path": unit.path} for ref, unit in catalog.visible.items()
+                                 if ref not in catalog.conflicts}
+            record["had_staged"] = bool(snapshot.staged)
+            store.save(record, previous_draft)
+
         if snapshot.staged and not staged_exclusions and not any(g.includes_staged for g in groups):
             warnings.append(batch.warning(
                 "unassigned-index", "REVIEW_REQUIRED", "repository_state",
@@ -307,7 +505,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                           for key in sorted(ungrouped)],
             "withheld": withheld, "warnings": warnings,
         }
-        decisions = batch.schedule(groups, set(), bool(snapshot.staged), maximum)
+        selected, skipped, approvals = saved if saved is not None else (groups, set(), set())
+        decisions = batch.schedule(selected, approvals, bool(snapshot.staged), maximum, skipped)
+        decisions = {group.id: decisions.get(group.id, "unselected") for group in groups}
         view = batch_view.PlanView(
             groups, snapshot, visible, withheld=dict(sorted(findings.items())),
             excluded=excluded_paths or excluded, ungrouped={grouped_units[key].path for key in ungrouped},
@@ -317,21 +517,32 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         data["withheld_reasons"] = {safe_path(path): reason for path, reason in findings.items()}
         if not args.json and not (execute and interactive and groups):
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
-                view.plan(decisions, verbose=args.verbose or args.debug)
+                view.plan(decisions, verbose=args.verbose or args.debug, approved=approvals)
             else:
                 view.warning_groups(decisions)
                 if warnings:
                     view.summary(decisions)
         if groups and not warnings and not any(group.warnings for group in groups):
             args.presentation.remark("analysis_complete")
-        selected, approvals = groups, set()
+        execution_review = None
+
+        def remember(selection, skipped, approvals):
+            nonlocal execution_review
+            execution_review = selection, skipped, approvals
+
         if execute and interactive and groups:
             selected, approvals = batch_view.approve(
                 repo, groups, view, maximum, style=args.navigation_style,
-                verbose=args.verbose or args.debug, diff=args.diff_preferences,
+                verbose=args.verbose or args.debug, diff=args.diff_preferences, saved=saved,
+                save=save if response is not None and not args.allow_sensitive else None, on_execute=remember,
             )
             if selected == "r":
+                draft = None
+                refresh = True
                 continue
+            if selected == "saved":
+                print("Session saved for this worktree. Use git sm --resume to continue.")
+                return 0
             if selected == "q":
                 data.update(status="cancelled")
                 if args.json:
@@ -340,6 +551,8 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                     print("Batch cancelled.\nNo changes were staged or committed by Git Smart.")
                 args.presentation.remark("cancelled")
                 return 130
+        else:
+            selected = [group for group in selected if group.id not in skipped]
         break
 
     can_execute = execute and not staged_exclusions and (bool(groups) or push)
@@ -381,8 +594,29 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             raise SmartError("Regenerated message requires review. Review the staged diff with git sc.")
         return commit.message(response)
 
+    store = store or session.Store(repo)
+    locks.enter_context(store.locked())
+    journal = None
+    if draft is not None and ("eligible" in batch.schedule(selected, approvals, bool(snapshot.staged), maximum).values() or (push and target is not None)):
+        if store.read() != draft or staging.StagePlan.capture(repo, context_limit, excluded) != snapshot or (
+                repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
+            raise SmartError(STALE_SESSION)
+        # Preserve changes made during the resumed review, including edits and approvals.
+        selection, skipped, _ = execution_review if execution_review is not None else saved
+        draft = session.record(groups, response, selection, skipped, approvals, original, state, excluded, saved_options) | {
+            "catalog": draft["catalog"], "had_staged": draft["had_staged"],
+        }
+        store.save(draft, store.read())
+        journal = recovery.Journal(store, draft)
     code, head, done = execute_groups(repo, args, snapshot, groups, selected, approvals, maximum,
-                                     context_limit, branch, data, show_commit_output, regenerate)
+                                     context_limit, branch, data, show_commit_output, regenerate,
+                                     journal=journal, publish_target=publication_stamp(target) if push else None)
+    if code or done:
+        store.remove_cache()
+        if (journal is None and interrupted and interrupted.get("execution") is None
+                and store.read() == interrupted and (repo.revision("HEAD") != snapshot.head
+                                                     or repo.index_bytes() != snapshot.index)):
+            store.consume(interrupted)
     if not args.json:
         results = Counter(item["status"] for item in data["results"])
         out = view.out
@@ -419,6 +653,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                     out.text(ui.filename(path), prefix="  ", role="file")
         if data.get("error"):
             print("Error: " + data["error"], file=sys.stderr, flush=True)
+    if journal is not None and journal.data is not None and not code and push:
+        journal.data["phase"] = "publication"
+        journal.write()
     if push:
         if code or withheld or (snapshot.staged and not done):
             info.update(status="blocked", reason="Batch safety checks, interrupted work, or unresolved index prevented publication.")
@@ -433,6 +670,14 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 code = 130
         if not args.json:
             show_publication(info)
+    if journal is not None and journal.data is not None:
+        if not code and (not push or info["status"] in ("pushed", "up_to_date", "left_local")):
+            store.consume(journal.record)
+        else:
+            if journal.data["phase"] == "publication":
+                journal.failed("Publication", repo)
+        if code and not args.json:
+            print("Execution checkpoint saved. Use git sm session status, then git sm --resume to recover.")
     if args.json:
         print(json.dumps(data))
     elif code == 130:
@@ -445,4 +690,189 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         args.presentation.remark("push_success")
     elif code == 0 and done and len(done) == len(groups):
         args.presentation.remark("batch_success")
+    return code
+
+
+def publication_stamp(target):
+    if target is None:
+        return None
+    return {"remote": target.remote, "ref": target.ref,
+            "fingerprint": session.digest([target.remote, target.ref, target.url])}
+
+
+def resume_execution(repo, args, config, interactive, auto, execute, locks, store, draft,
+                     material, schema, excluded, show_commit_output, maximum, remote, push):
+    journal = recovery.Journal(store, draft)
+    branch = repo.git("symbolic-ref", "-q", "HEAD", check=False)
+    problem = ""
+    reconciled = False
+    snapshot = None
+    try:
+        if draft["state"]["material"] != material:
+            raise SmartError("Material planning settings or worktree identity changed.")
+        snapshot = staging.StagePlan.capture(repo, config[2], excluded)
+        if excluded_changes(repo, snapshot)[1]:
+            raise SmartError("An excluded path is staged.")
+        catalog = recovery.catalog(draft, excluded)
+        validate(draft["plan"], json.loads(schema))
+        validation = batch.prepare(draft["plan"], catalog, draft["had_staged"], args.warning_policy)
+        if validation.issues:
+            raise SmartError("The saved plan no longer passes validation.")
+        groups = validation.groups
+        original = {group.id: (group.message, session.approval(group, draft["state"])) for group in groups}
+        selected, skipped, approvals = session.restore(draft, groups, original, executing=True)
+        matched, reconciled = journal.reconcile(repo, branch, snapshot)
+        by_id = {group.id: group for group in groups}
+        queued = journal.data["queue"]
+        if (len(set(queued)) != len(queued) or not set(queued) <= by_id.keys()
+                or any(by_id[key].blocked or (by_id[key].review and key not in approvals) for key in queued)):
+            raise SmartError("The saved execution queue is invalid.")
+        prior = set()
+        for key in queued:
+            if set(by_id[key].depends_on) - prior or (by_id[key].includes_staged and prior):
+                raise SmartError("The saved execution order is invalid.")
+            prior.add(key)
+        current = journal.data["current"] if journal.data["phase"] == "commit" else None
+        if current is not None and current not in queued:
+            raise SmartError("The pending commit is missing from the execution queue.")
+        journal.validate_history(repo, draft["state"]["head"], snapshot)
+        remaining_groups = [key for key in queued if key != current
+                            and journal.data["results"][key]["status"] != "committed"]
+        if any(set(by_id[key].units) - matched.keys() for key in remaining_groups):
+            raise SmartError("Remaining staging units cannot be matched uniquely.")
+    except (SmartError, SchemaError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        problem = str(exc) if isinstance(exc, SmartError) else "The execution checkpoint has an invalid format."
+
+    results = journal.data.get("results", {})
+    if not isinstance(results, dict) or not all(isinstance(item, dict) for item in results.values()):
+        raise SmartError("Saved execution results are invalid. Review Git state and clear the session.")
+    completed = {item["commit"] for item in results.values() if item.get("status") == "committed" and isinstance(item.get("commit"), str)}
+    awaiting_push = journal.data.get("phase") == "publication" or (
+        bool(journal.data.get("publication")) and bool(completed) and len(completed) == len(journal.data.get("queue", ())))
+    failure = journal.data.get("failure") or {}
+    if not isinstance(failure, dict):
+        failure = {}
+    queue = journal.data.get("queue")
+    remaining_count = len(queue) - len(completed) if isinstance(queue, list) else 0
+
+    def overview(out):
+        out.heading("Completed execution awaiting publication" if awaiting_push else "Previous execution interrupted")
+        out.text(f"{len(completed)} completed · {remaining_count} remaining")
+        if failure:
+            out.text(f"Last failed operation: {failure.get('operation', 'Unknown')}")
+            if journal.data.get("current"):
+                out.text(f"Group: {journal.data['current']}")
+        if snapshot is not None and snapshot.staged:
+            out.text("Changes remain staged.")
+        if problem:
+            out.warning("BLOCKING", problem)
+        elif awaiting_push:
+            out.text("Use git sm --resume --push to retry publication explicitly.")
+        else:
+            out.text("Checkpoint validated. Use git sm --resume to continue.")
+
+    if args.session_status or not execute:
+        if args.json:
+            print(json.dumps({"status": "blocked" if problem else "publication_pending" if awaiting_push else "interrupted",
+                              "completed_commits": sorted(completed), "error": problem, "ai_usage": []}))
+        else:
+            overview(ui.Display())
+        return 2 if problem else 0
+    if interactive and (not args.resume or not awaiting_push or not args.push or problem):
+        with Screens(args.navigation_style, diff=args.diff_preferences) as screens:
+            def render(out):
+                overview(out)
+                actions = [("N", "Start new analysis"), ("D", "Discard saved session"), ("Q", "Cancel")]
+                if not problem and not awaiting_push:
+                    actions.insert(0, ("R", "Resume verified execution"))
+                out.actions(actions)
+            answer = screens.ask(render, "Selection [Q]: ", "q").lower()
+        if answer == "d":
+            store.consume(draft)
+            print("Saved session cleared. Git state was retained.")
+            return 0
+        if answer == "n":
+            return None
+        if answer != "r" or problem or awaiting_push:
+            return 130
+    if problem:
+        raise SmartError(problem + " Use git sm session clear and reanalyze after reviewing Git state.")
+    if awaiting_push and args.push is not True:
+        raise SmartError("Local commits are complete. Use git sm --resume --push to authorize publication again.")
+
+    locks.enter_context(store.locked())
+    if store.read() != draft or staging.StagePlan.capture(repo, config[2], excluded) != snapshot or (
+            repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
+        raise SmartError("The session or Git state changed after review. Check git sm session status.")
+    if reconciled:
+        journal.write()
+        if not args.json:
+            print("Recovered a commit already present in Git history.")
+    data = {"status": "complete", "results": [], "warnings": [], "groups": [
+        {"id": group.id, "units": [catalog.ids[key] for key in group.units]} for group in groups
+    ], "ai_usage": []}
+    def no_regeneration(_):
+        raise SmartError("Recovered execution requires fresh review of transformed content.")
+
+    if awaiting_push:
+        code, head = 0, snapshot.head
+        data["results"] = list(journal.data["results"].values())
+    else:
+        code, head, _ = execute_groups(repo, args, snapshot, groups, selected, approvals, maximum,
+                                       config[2], branch, data, show_commit_output, no_regeneration,
+                                       journal=journal, recovered=matched)
+    if not awaiting_push:
+        store.remove_cache()
+    completed = {item["commit"] for item in journal.data["results"].values() if item["status"] == "committed"}
+    wants_publication = awaiting_push or args.push is True or (journal.data["publication"] is not None and args.push is not False)
+    if not code and wants_publication:
+        journal.data["phase"] = "publication"
+        journal.write()
+        if args.push is True:
+            latest = staging.StagePlan.capture(repo, config[2], excluded)
+            _, withheld = batch.filter_units(latest.units, config[3])
+            if (withheld or excluded_changes(repo, latest)[1] or
+                    recovery.repository_state(repo, branch, latest) != journal.data["expected"]):
+                raise SmartError("Publication blocked by repository or sensitive-content checks.")
+            saved_target = journal.data["publication"]
+            if isinstance(saved_target, dict) and args.remote is None:
+                remote = saved_target["remote"]
+            with external(activity=args.activity, restore_cursor=not args.json):
+                info, target, base = publication_preview(repo, args, remote, head, False)
+            if target is not None and journal.data["publication"] is not None and (
+                    publication_stamp(target) != journal.data["publication"]):
+                raise SmartError("Publication destination differs from the saved checkpoint.")
+            outgoing = {line.split(" ", 1)[0] for line in info.get("existing_commits", [])}
+            if outgoing - completed:
+                raise SmartError("Publication would include commits outside this saved execution. Review and publish separately.")
+            if target is None:
+                code = 3
+            else:
+                # An earlier attempt may already have pushed. Only publish this batch's commits.
+                try:
+                    code = finish_publication(repo, args, info, target, base, head, completed, auto, False, True)
+                except KeyboardInterrupt:
+                    info.update(status="interrupted", reason="Check the remote before retrying publication.")
+                    code = 130
+            data["publication"] = info
+            if not args.json:
+                show_publication(info)
+            if not code:
+                store.consume(journal.record)
+            else:
+                journal.failed("Publication", repo)
+        else:
+            if not args.json:
+                print("Local commits complete. Use git sm --resume --push to authorize publication.")
+            data["status"] = "publication_pending"
+    elif not code:
+        store.consume(journal.record)
+    if args.json:
+        print(json.dumps(data))
+    else:
+        print(f"{len(completed)} completed commits.")
+        if code:
+            if data.get("error"):
+                print(f"Error: {data['error']}", file=sys.stderr)
+            print("Execution checkpoint retained. Use git sm session status.")
     return code

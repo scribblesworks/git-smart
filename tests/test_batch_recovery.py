@@ -159,7 +159,7 @@ class BatchRecoveryTest(test_git_smart.GitFixture):
         self.mode.write_text("unknown-unit")
         output = self.terminal("batch", [
             ("Single-group smart add", "s"), ("Selection [Q]", "q"),
-        ], args=("--repair-attempts", "0", "--personality", "agent86"), code=130)
+        ], args=("--replan", "--repair-attempts", "0", "--personality", "agent86"), code=130)
         self.assertIn("No changes have been staged or committed by Git Smart.", output)
         self.assertIn("Analyzing working tree and index", output)
         self.assertTrue(any(remark in output for remark in (

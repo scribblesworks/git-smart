@@ -321,6 +321,64 @@ reanalyzing requires a fresh approval where review is still required.
 
 [Warning review before approval, after approval, and after revocation](docs/warning-approval-capture.txt) · [ANSI capture](docs/warning-approval-capture.ansi)
 
+### Cached analysis and saved reviews
+
+`git sm` caches one validated analysis per worktree. An unchanged worktree
+and index can reuse it without calling the AI backend. Press **[R] Reanalyze**
+or run `git sm --replan` to request a fresh analysis. A cached analysis
+contains no user approvals, skips, reordered groups, or edited messages.
+
+Choose **[V] Save and exit** to save those review decisions explicitly.
+**[Q] Cancel** leaves the review draft as it was. Cancelled analysis can still
+be reused from the separate analysis cache.
+
+```sh
+git sm --resume                # Continue a saved review or recover execution
+git sm --resume --dry-run      # Check state without executing
+git sm session status          # Show validity, saved options, or recovery state
+git sm session clear           # Remove both the draft and cached analysis
+```
+
+The files live in the worktree's Git metadata directory. They use private
+permissions and atomic writes. They do not add worktree files or modify the
+index. The cache and draft each use one bounded file. Git Smart removes stale
+analysis and invalid review-only drafts when detected. An interrupted
+execution checkpoint can remain for inspection even when Git cannot safely
+resume it. Clear it after reviewing the current index and history.
+Drafts from the earlier format need fresh analysis.
+
+Both status and resume use the saved exclusions and commit limit. They show
+the backend, model, and effort used to generate the saved plan. Changes to
+generation preferences do not invalidate a validated plan. Generation overrides
+apply to new analysis. Conflicting explicit exclusions or commit limits produce
+an error. Request fresh analysis to change the scope. Git Smart checks HEAD, branch, index, relevant working-tree
+changes, and the current safety policy before restoring the review. It
+refuses to persist detected sensitive text and plans made with
+`--allow-sensitive`. Session files omit raw patches and credential settings.
+
+### Recover a saved execution
+
+Resuming opens the review or recovery menu even if automatic mode is
+configured. Use `git sm --resume --auto` to authorize automatic execution.
+When a saved draft starts executing, Git Smart checkpoints each group. Before
+a native Git commit it records the expected parent, staged index, and message.
+If a hook or signer fails, it retains the staged changes and completed
+commits. Open `git sm session status` for details, resolve the failure, then
+run `git sm --resume` to review and retry. A commit that happened before its
+completion checkpoint is recognized only when its parent, tree, index,
+message, and remaining changes match. Git Smart stops if it cannot prove
+what happened. For example, a crash during staging or a hook that changes the
+index can require manual review and fresh analysis.
+
+When local commits are complete and publication failed, use
+`git sm --resume --push` to authorize a fresh publication attempt. This
+revalidates the destination and refuses outgoing commits outside the saved
+execution. It does not recreate the local commits. A successful execution
+clears its draft. Checkpoints protect explicitly saved sessions. A fresh
+batch started without a saved review does not create an execution checkpoint.
+
+[Session status and hook failure terminal capture](docs/session-recovery-capture.txt)
+
 ### Rejected plans
 
 Git Smart gives the model request-scoped unit IDs such as `U001`. It keeps
@@ -769,7 +827,7 @@ measure overall plan quality.
 
 ## Safety, privacy, and limitations
 
-- Smart add sends the staged diff, candidate patches, eligible untracked text, paths, and your starting paths. Smart commit sends the staged diff, staged paths, recent commit subjects, amend status, and any regeneration guidance. The batch planner sends eligible staged and unstaged context and recent commit subjects in one request. Binary contents are omitted from model input. The application keeps no persistent analysis cache.
+- Smart add sends the staged diff, candidate patches, eligible untracked text, paths, and your starting paths. Smart commit sends the staged diff, staged paths, recent commit subjects, amend status, and any regeneration guidance. The batch planner sends eligible staged and unstaged context and recent commit subjects in one request. Binary contents are omitted from model input. Batch analysis can be cached in private worktree metadata. See [Cached analysis and saved reviews](#cached-analysis-and-saved-reviews).
 - Sensitive path patterns and content checks run before transmission, including in dry runs. These checks can miss secrets. Treat source code, paths, and commit history as data that may require review before transmission. The backend can have its own retention policy.
 - Git Smart validates structure, references, repository state, and Git patch applicability. The model advises on semantic grouping. It cannot guarantee that a proposed commit builds, passes tests, or is logically complete.
 - Staging validates the selected patch in a temporary index. It checks the resulting index entries, obtains Git's index lock, rechecks the original state, and atomically replaces the original index. Git objects can be written during validation even if the index update fails.

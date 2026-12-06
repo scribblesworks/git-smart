@@ -10,7 +10,7 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
-from . import batch, batch_cli, commit, config_cli, effort, planning, staging, ui
+from . import batch, batch_cli, commit, config_cli, effort, planning, session, staging, ui
 from .backends import backend
 from .activity import Activity
 from .config import batch_settings, read_config, reasoning, settings, ui_settings, warning_settings
@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def parser(action):
     options = argparse.ArgumentParser(
         prog="git smart" if action == "batch" else f"git smart-{action}",
-        epilog="Use git sm config to manage settings or git sm doctor to inspect local setup."
+        epilog=("Use git sm config to manage settings, git sm doctor to inspect local setup, "
+                "or git sm session --help to manage saved drafts.")
         if action == "batch" else None,
     )
     for flag, description in {
@@ -442,8 +443,23 @@ def main(action):
         return doctor(sys.argv[2:])
     if action == "batch" and sys.argv[1:2] == ["config"]:
         return config_cli.main(sys.argv[2:])
+    session_status = False
+    if action == "batch" and sys.argv[1:2] == ["session"]:
+        sub = argparse.ArgumentParser(prog="git smart session", description="Manage the saved draft for this worktree.")
+        sub.add_argument("operation", choices=("status", "clear"))
+        operation = sub.parse_args(sys.argv[2:]).operation
+        if operation == "clear":
+            try:
+                cleared = session.Store(Repo()).clear()
+                print("Saved session cleared." if cleared else "No saved session for this worktree.")
+                return 0
+            except (SmartError, OSError):
+                print("Error: Could not clear the saved session. Check the repository and permissions.", file=sys.stderr)
+                return 2
+        session_status = True
     options = parser(action)
-    args = options.parse_args()
+    args = options.parse_args(["--resume", "--dry-run", "--no-push"] if session_status else None)
+    args.session_status = session_status
     if action == "add" and args.yes and (args.all or args.interactive):
         options.error("--yes cannot be combined with --all or --interactive")
     if action == "batch":

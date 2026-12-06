@@ -1,0 +1,85 @@
+=== Failed commit ===
+Reused the saved plan.
+
+Proposed commit plan
+3 logical change groups
+
+[1] fix(batch): apply change 1
+    a (new)
+
+    Advisory: Expands the service’s access to host files.
+
+────────────────────────────────────────────────────────────────────────────────
+
+[2] fix(batch): apply change 2
+    b (new)
+
+    Review required: May include generated runtime data.
+
+────────────────────────────────────────────────────────────────────────────────
+
+[3] fix(batch): apply change 3
+    c (new)
+    Deferred: prerequisite skipped.
+
+    Depends on [2] Apply change 2
+
+Plan summary
+
+  Eligible commits        1
+  Requires review         1
+  Blocked                 0
+  Awaiting prerequisites  1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+A group cannot run until its prerequisites can run.
+
+Executing 1 eligible commit
+
+[1/1] fix(batch): apply change 1
+    Staged 1 unit.
+    Creating commit…
+
+Execution stopped
+
+  Commits created  0
+  Groups skipped   2
+  Groups failed    1
+
+Skipped
+
+[2] fix(batch): apply change 2
+    Requires review.
+    Review required: May include generated runtime data.
+
+────────────────────────────────────────────────────────────────────────────────
+
+[3] fix(batch): apply change 3
+    Prerequisite skipped.
+
+Failed
+
+[1] fix(batch): apply change 1
+    Git commit failed (exit 1). Check signing and hooks. Terminal authentication
+    may require a controlling TTY.
+    Advisory: Expands the service’s access to host files.
+Execution checkpoint saved. Use git sm session status, then git sm --resume to recover.
+
+=== Status ===
+Previous execution interrupted
+0 completed · 1 remaining
+Last failed operation: Git commit
+Group: group-1
+Changes remain staged.
+Checkpoint validated. Use git sm --resume to continue.
+
+=== Status using saved options ===
+Reused the saved plan.
+Saved session: ready to resume · 2 selected · 0 skipped · 0 approved
+Saved at: 2026-12-06T16:54:34.996235+00:00
+Saved planning options: codex · fixture-model · effort low
+Groups requiring review: 1
+Maximum commits: 1
+Excluded paths: c
+Working tree and index match the saved session.

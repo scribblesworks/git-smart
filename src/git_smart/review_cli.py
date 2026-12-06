@@ -169,6 +169,7 @@ def build_context(evidence, missing, scope, limit, custom):
 
 def proposed(response, catalog, identifiers, scope):
     accepted = []
+    seen = set()
     for item in response["findings"]:
         if item["writing_only"] and not scope["writing_review"]:
             continue
@@ -206,6 +207,11 @@ def proposed(response, catalog, identifiers, scope):
                     raise SmartError("AI review returned invalid TOML.") from exc
             edits.append(review.Edit(path, old, new))
         path = catalog[item["file"]][0] if item["file"] else ""
+        key = (item["category"], path, tuple((edit.path, edit.after) for edit in edits)
+               or tuple(field.casefold().strip() for field in fields))
+        if key in seen:
+            continue
+        seen.add(key)
         accepted.append(review.Finding(item["category"], item["severity"], *fields[:2], path,
                                        source="AI-assisted review", action=fields[2], edits=edits))
     return accepted
@@ -214,6 +220,25 @@ def proposed(response, catalog, identifiers, scope):
 def observation(repo, texts, scope):
     return session.digest([repo.revision("HEAD").hex(), repo.git("ls-files", "--stage", "-z").hex(), scope,
                            {path: session.checksum(text.encode()) for path, text in texts.items()}])
+
+
+def correlate(findings, assisted):
+    """Keep local facts when AI supplies a concrete fix for the same documentation gap."""
+    missing = {finding.path: finding for finding in findings
+               if finding.category == "docs" and finding.title.startswith("Missing ") and not finding.edits}
+    merged = set()
+    for proposal in assisted:
+        if len(proposal.edits) != 1 or proposal.category != "docs":
+            continue
+        edit = proposal.edits[0]
+        local = missing.get(edit.path)
+        if local is not None and edit.before is None and edit.path not in merged:
+            proposal.severity = local.severity
+            proposal.explanation = local.explanation + " " + proposal.explanation
+            proposal.source = "Local scan and AI-assisted review"
+            merged.add(edit.path)
+    return [finding for finding in findings if missing.get(finding.path) is not finding
+            or finding.path not in merged] + assisted
 
 
 def saved_findings(findings, identifiers):
@@ -386,13 +411,10 @@ def run(repo, args, config, interactive, analyze):
                         try:
                             response = analyze("review", args, config, context, [], False,
                                                staged_paths=[], repair=attempt, repair_progress="1/1")
-                            fixes = proposed(response, catalog, identifiers, scope)
                             coverage["ai_files"] = len(context["files"])
+                            fixes = proposed(response, catalog, identifiers, scope)
                             note = "AI-assisted review used the supplied files only."
-                            generated = {edit.path for finding in fixes for edit in finding.edits if edit.before is None}
-                            findings = [finding for finding in findings
-                                        if not (finding.title.startswith("Missing ") and finding.path in generated)]
-                            findings.extend(fixes)
+                            findings = correlate(findings, fixes)
                             break
                         except SmartError as exc:
                             if attempt or exc.code not in ("invalid-field-value",

@@ -303,18 +303,55 @@ def restore(repo, record, texts, fingerprint, limit):
     return findings, approvals
 
 
-def add_exception(finding, global_scope=False):
+def change_exception(finding, *, global_scope=False, remove=False):
     from . import config_file
     from .config import config_path
 
     path = config_path()
     contents, identity = config_file.load(path)
     values = persistent(config_file.validate(contents), "review.privacy.exceptions")[0]
-    key = finding.global_exception if global_scope else finding.exception
-    if key not in values:
-        updated = config_file.update(contents, "review.privacy.exceptions", [*values, key])
+    if remove:
+        updated_values = [value for value in values if value not in (finding.exception, finding.global_exception)]
+    else:
+        key = finding.global_exception if global_scope else finding.exception
+        updated_values = values if key in values else [*values, key]
+    if updated_values != values:
+        updated = config_file.update(contents, "review.privacy.exceptions", updated_values)
         config_file.save(path, contents, identity, updated, create=True)
-    finding.state = "accepted exception"
+    finding.state = "outstanding" if remove else "accepted exception"
+
+
+def manual_reason(finding):
+    if finding.commit:
+        return "A working-tree patch cannot remove a historical occurrence."
+    if "credential" in finding.title.lower():
+        return "Credential verification, revocation, and replacement require the owner."
+    if finding.title == "License not detected":
+        return "A maintainer must choose the license."
+    if finding.title.startswith("Missing "):
+        return "There was insufficient safe repository evidence to propose this file."
+    if finding.source == "AI-assisted review":
+        return "The analysis supplied no validated replacement."
+    return "No safe replacement could be derived from the available repository evidence."
+
+
+def show_evidence(out, finding, text, identifiers):
+    if not text or not finding.line:
+        return
+    lines = text.splitlines()
+    if finding.line > len(lines):
+        return
+    out.heading("Local evidence", blank=True)
+    if any(re.fullmatch(r"\s*-----BEGIN [A-Z ]*PRIVATE KEY-----\s*", line) for line in lines):
+        out.text("Context withheld because the file may contain private key material.", prefix="  ")
+        return
+    for number in range(max(1, finding.line - 2), min(len(lines), finding.line + 2) + 1):
+        value = lines[number - 1]
+        if review.SECRET.search(value):
+            value = "[credential-like line withheld]"
+        else:
+            value = redacted_diff(value, identifiers)
+        out.text(ui.clean(value[:240]), prefix=f"  {'>' if number == finding.line else ' '} {number}: ", role="file")
 
 
 def render_finding(out, finding, number, approved):
@@ -384,6 +421,14 @@ def run(repo, args, config, interactive, analyze):
         if draft.get("profile_hash") != profile_hash:
             raise SmartError("The privacy profile or review scope changed. Start a fresh review.")
         findings, approved = restore(repo, draft, texts, fingerprint, scope["file_bytes"])
+        for finding in findings:
+            if finding.state == "accepted exception" and not (
+                    finding.exception in exceptions or finding.global_exception in exceptions):
+                finding.state = "outstanding"
+            elif finding.state == "outstanding" and (
+                    finding.exception in exceptions or finding.global_exception in exceptions):
+                finding.state = "accepted exception"
+                approved.discard(finding.id)
         history_coverage = draft.get("history")
         coverage["ai_files"] = draft.get("ai_files", 0)
         note = "Saved results. No new AI request was made."
@@ -436,8 +481,12 @@ def run(repo, args, config, interactive, analyze):
                     finding.edits = [review.Edit(finding.path, None, stub)]
                     finding.action = "Create an evidence-based starter document."
     for finding in findings:
-        if revision or any(private(edit.after, identifiers) or not review_changes.supports(edit.path)
-                           for edit in finding.edits):
+        if revision and finding.edits:
+            finding.action = "Review current working-tree files to propose changes to this file."
+            finding.edits.clear()
+        elif any(private(edit.after, identifiers) or not review_changes.supports(edit.path)
+                 for edit in finding.edits):
+            finding.action = "The candidate fix targets a protected path or leaves sensitive content in the replacement."
             finding.edits.clear()
     if args.json:
         rows = [{"id": finding.id, **asdict(finding)} for finding in findings]
@@ -501,6 +550,15 @@ def run(repo, args, config, interactive, analyze):
     def title_diff(finding, screen):
         ui.review_diff(screen, repo, redacted_diff(review_changes.diff(finding.edits), identifiers), "Proposed remediation · " + finding.title)
 
+    def choose_finding(screen, title, choices):
+        def view(out):
+            out.heading(title)
+            for number, finding in choices:
+                out.text(finding.title, prefix=f"  [{number}]  ")
+            out.actions((("B", "Return to findings"),))
+        answer = screen.ask(view, "Finding number [B]: ", "b", key=title)
+        return answer if any(answer == str(number) for number, _ in choices) else ""
+
     if args.session_status:
         header(ui.Display())
         print(f"Saved review validated · {len(approved)} approved")
@@ -515,6 +573,11 @@ def run(repo, args, config, interactive, analyze):
     notice = ""
     with Screens(args.navigation_style, diff=args.diff_preferences) as screen:
         while True:
+            indexed = list(enumerate(findings, 1))
+            fixable = [(number, finding) for number, finding in indexed
+                       if finding.edits and finding.state == "outstanding"]
+            exceptions_available = [(number, finding) for number, finding in indexed
+                                    if finding.exception and finding.state in ("outstanding", "accepted exception")]
             def overview(out):
                 header(out)
                 for number, finding in enumerate(findings, 1):
@@ -522,10 +585,15 @@ def run(repo, args, config, interactive, analyze):
                     render_finding(out, finding, number, finding.id in approved)
                 if notice:
                     out.text(notice)
-                out.text("Enter a finding number to inspect or approve its fix.")
                 actions = [("V", "Save and exit"), ("Q", "Cancel")]
+                if findings:
+                    actions.insert(0, ("I", "Inspect finding"))
+                if fixable:
+                    actions[1:1] = [("D", "Inspect proposed diff"), ("S", "Select fixes to approve")]
+                if exceptions_available:
+                    actions.insert(-2, ("W", "Manage privacy exceptions"))
                 if approved:
-                    actions.insert(0, ("A", "Review and apply approved fixes"))
+                    actions.insert(0, ("A", f"Review and apply approved fixes ({len(approved)})"))
                 out.actions(actions)
 
             answer = screen.ask(overview, "Selection [Q]: ", "q", key="repository-review").lower()
@@ -597,24 +665,45 @@ def run(repo, args, config, interactive, analyze):
                         launcher = Path(__file__).resolve().parents[2] / "bin/git-smart-batch"
                         os.execv(launcher, [str(launcher), "--interactive", "--no-push"])
                 continue
+            shortcut = answer
+            if answer == "i" and findings:
+                answer = choose_finding(screen, "Inspect finding", indexed)
+            elif answer in ("d", "s") and fixable:
+                answer = choose_finding(screen, "Inspect proposed diff" if answer == "d" else "Select fixes to approve",
+                                        fixable)
+            elif answer == "w" and exceptions_available:
+                answer = choose_finding(screen, "Manage privacy exceptions", exceptions_available)
+            if not answer:
+                continue
             if not answer.isdecimal() or len(answer) > 6 or not 1 <= int(answer) <= len(findings):
                 notice = "Choose a finding number or an available action."
                 continue
             index = int(answer) - 1
             finding = findings[index]
+            if shortcut == "d":
+                title_diff(finding, screen)
             while True:
                 def details(out):
                     out.heading("Finding details")
                     render_finding(out, finding, index + 1, finding.id in approved)
+                    if not finding.commit and finding.state == "outstanding":
+                        show_evidence(out, finding, texts.get(finding.path), identifiers)
+                    if not finding.edits and finding.state == "outstanding":
+                        out.text("No proposed fix. " + manual_reason(finding), role="file")
                     actions = [("B", "Return to findings")]
                     if finding.edits and finding.state == "outstanding":
-                        actions[:0] = [("D", "Inspect proposed diff"), ("A", "Approve fix"),
+                        actions[:0] = [("D", "Inspect proposed diff"),
+                                       ("A", "Revoke fix approval" if finding.id in approved else "Approve fix"),
                                        ("E", "Edit proposed fix"), ("S", "Skip finding")]
+                    elif finding.state == "outstanding":
+                        actions.insert(0, ("S", "Skip finding"))
                     elif finding.state == "skipped":
                         actions.insert(0, ("S", "Restore finding"))
                     if finding.exception and finding.state == "outstanding":
                         actions.insert(-1, ("X", "Create repository privacy exception"))
                         actions.insert(-1, ("G", "Create global exact-occurrence exception"))
+                    elif finding.state == "accepted exception":
+                        actions.insert(-1, ("X", "Remove saved exceptions for this occurrence"))
                     out.actions(actions)
                 action = screen.ask(details, "Selection [B]: ", "b", key=("finding", index)).lower()
                 if action in ("b", "q"):
@@ -622,7 +711,10 @@ def run(repo, args, config, interactive, analyze):
                 if action == "d" and finding.edits:
                     title_diff(finding, screen)
                 if action == "a" and finding.edits and finding.state == "outstanding":
-                    approved.add(finding.id)
+                    if finding.id in approved:
+                        approved.discard(finding.id)
+                    else:
+                        approved.add(finding.id)
                 if action == "e" and finding.edits and finding.state == "outstanding":
                     updated = []
                     for edit in finding.edits:
@@ -642,13 +734,19 @@ def run(repo, args, config, interactive, analyze):
                 if action == "s":
                     approved.discard(finding.id)
                     finding.state = "outstanding" if finding.state == "skipped" else "skipped"
-                if action in ("x", "g") and finding.exception and finding.state == "outstanding":
+                if action == "x" and finding.state == "accepted exception":
+                    def remove_view(out):
+                        out.heading("Remove saved privacy exceptions for this occurrence?")
+                        out.text("This removes both repository and global exceptions for this exact reference.")
+                    if screen.ask(remove_view, "Remove exceptions? [y/N]: ", "n").lower() == "y":
+                        change_exception(finding, remove=True)
+                elif action in ("x", "g") and finding.exception and finding.state == "outstanding":
                     def exception_view(out):
                         out.heading("Save a global exception for this exact occurrence?" if action == "g"
                                     else "Save an exception for this exact repository occurrence?")
                         out.text("Credential findings and transmission safeguards remain active.")
                     if screen.ask(exception_view, "Save exception? [y/N]: ", "n").lower() == "y":
-                        add_exception(finding, global_scope=action == "g")
+                        change_exception(finding, global_scope=action == "g")
                         approved.discard(finding.id)
     print("Repository review saved in worktree metadata.")
     return 0

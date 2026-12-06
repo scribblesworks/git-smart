@@ -61,6 +61,42 @@ class ReviewTest(test_git_smart.GitFixture):
         self.assertGreater(report["coverage"]["ai_files"], 0)
         titles = {item["title"] for item in report["findings"]}
         self.assertTrue({"Create README.md", "Create AGENTS.md", "Clarify the test procedure"} <= titles)
+        self.assertEqual(sum(item["path"] == "README.md" for item in report["findings"]), 1)
+        self.assertIn("Local scan", next(item["source"] for item in report["findings"]
+                                         if item["path"] == "README.md"))
+
+    def test_evidence_masks_credentials_and_explains_manual_review(self):
+        fake_credential = "notARealCredential_12345"
+        self.seed({"service.txt": f"Service setup\npassword = {fake_credential}\nAfter the setting\n",
+                   "README.md": "Examples: /home/example-user/work and user@example.test\n",
+                   "settings.toml": 'endpoint = "http://127.0.0.1:8080"\n'})
+        args = ("--privacy", "--backend", "disabled")
+        report = self.result(*args)
+        self.assertEqual([item["title"] for item in report["findings"]], ["Potential credential"])
+        self.assertEqual(report["coverage"]["withheld"], 2)
+        captured = self.terminal("review", [
+            ("Selection [Q]", "1"), ("Selection [B]", "b"), ("Selection [Q]", "q"),
+        ], code=130, args=args)
+        for text in ("Inspect finding", "Local evidence", "Service setup", "After the setting",
+                     "credential-like line withheld", "No proposed fix"):
+            self.assertIn(text, captured)
+        self.assertNotIn(fake_credential, captured)
+        self.assertFalse(self.capture.exists())
+        if self.show_demo:
+            print("=== Credential evidence and manual review ===\n" + captured)
+
+    def test_manage_exact_privacy_exception_from_findings(self):
+        self.seed({"note.txt": "fixture-workstation\n"})
+        self.cli("batch", "config", "set", "review.privacy.hostnames", '["fixture-workstation"]', "--yes")
+        output = self.terminal("review", [
+            ("Selection [Q]", "w"), ("Finding number [B]", "1"), ("Selection [B]", "x"),
+            ("Save exception? [y/N]", "y"), ("Selection [B]", "x"),
+            ("Remove exceptions? [y/N]", "y"), ("Selection [B]", "b"), ("Selection [Q]", "q"),
+        ], code=130, args=("--privacy", "--backend", "disabled"))
+        self.assertIn("Accepted exception", output)
+        self.assertIn("Remove saved exceptions", output)
+        self.assertEqual(len(self.result("--privacy", "--backend", "disabled")["findings"]), 1)
+        self.assertFalse(self.capture.exists())
 
     def test_selective_preview_save_resume_apply_preserves_existing_index(self):
         self.prepare()
@@ -75,11 +111,14 @@ class ReviewTest(test_git_smart.GitFixture):
             ("Selection [B]", "b"), ("Selection [B]", "b"),
             ("Selection [Q]", "2"), ("Selection [B]", "d"), ("Selection [B]", "b"),
             ("Selection [B]", "s"), ("Selection [B]", "b"),
-            ("Selection [Q]", "1"), ("Selection [B]", "d"), ("Selection [B]", "w"),
+            ("Selection [Q]", "s"), ("Finding number [B]", "1"),
+            ("Selection [B]", "d"), ("Selection [B]", "w"),
             ("Selection [B]", "b"), ("Selection [B]", "a"), ("Selection [B]", "b"),
             ("Selection [Q]", "v"),
         ], args=("--docs",))
         self.assertIn("Proposed remediation", captured)
+        self.assertIn("Select fixes to approve", captured)
+        self.assertIn("Review and apply approved fixes (1)", captured)
         self.assertIn("Create README.md", captured)
         self.assertIn("Create AGENTS.md", captured)
         self.assertIn("Clarify the test procedure", captured)

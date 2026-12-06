@@ -115,12 +115,19 @@ do not certify readiness for publication.
 
 ### Inspect and apply fixes
 
-Enter a finding number to open its details. Use **[D]** to inspect the diff,
+Enter a finding number or choose **Inspect finding** to open its details.
+The details show nearby local evidence when available and explain why a
+finding needs manual action when there is no patch. Credential-like lines
+are masked. Use **[D]** to inspect the diff,
 **[A]** to approve the fix, **[E]** to edit its replacement, or **[S]** to
 skip it. After editing, review and approve the new patch. From the findings
 screen, select **Review and apply approved fixes** and confirm the working
 tree write. `--fix` still requires approval. You can inspect the combined
 diff before writing.
+
+Use **Select fixes to approve** to list findings with patches. Use
+**Manage privacy exceptions** to find references that can be allowed for
+an exact occurrence.
 
 Git Smart uses the existing colored diff viewer and configured pager. It
 validates the original file content, rejects overlapping proposals or

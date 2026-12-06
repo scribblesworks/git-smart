@@ -163,6 +163,37 @@ def signals(line, identifiers):
             yield "email", "Possible personal contact", "Verify whether this contact address belongs in project content."
 
 
+def illustrative(check, value):
+    """Classify recognizable examples for display only. Transmission stays conservative."""
+    if check == "credential":
+        matches = list(SECRET.finditer(value))
+        return all(
+            (match[0].startswith("-----BEGIN ") and
+             value.lstrip().startswith('r"') and "[A-Z ]*" in value)
+            or re.search(r"(?i)[:=]\s*[\"']?(?:synthetic[_-]|fixture[_-]|example[_-]|dummy[_-])",
+                         match[0])
+            for match in matches
+        )
+    if check == "endpoint":
+        _, _, expression = value.partition("=")
+        if expression.strip() == f're.compile(r"{PRIVATE_URL.pattern}")':
+            return True
+        domains = list(INTERNAL.finditer(value))
+        addresses = [match for match in ADDRESS.finditer(value)
+                     if all(int(part) <= 255 for part in match[0].split("."))
+                     and any(ipaddress.ip_address(match[0]) in network for network in NETWORKS)]
+        return (not PRIVATE_URL.search(value) and
+                all(value[match.end():].startswith(".md") or match[0].rsplit(".", 1)[-1].isupper()
+                    for match in domains) and
+                all(any(value[match.start():].startswith(str(network)) for network in NETWORKS)
+                    for match in addresses))
+    expressions = {"home-path": HOME, "email": EMAIL}
+    if check in expressions:
+        return all(re.search(r"(?i)(?:^|[/@])(?:example(?:[-.]|$)|fixture[-.])", item[0])
+                   for item in expressions[check].finditer(value))
+    return False
+
+
 def shell_fix(path, text, line):
     if not path.endswith(".sh"):
         return []
@@ -198,21 +229,40 @@ def inspect_text(path, text, categories, identifiers, exceptions, identity, revi
     private = False
     proposed = set()
     for line, value in enumerate(text.splitlines(), 1):
-        for check, title, explanation in signals(value, identifiers):
+        matches = list(signals(value, identifiers))
+        checks = {match[0] for match in matches}
+        for check, title, explanation in matches:
             private = True
             if check == "attribution":
                 continue
             category = "privacy" if check in ("credential", "identifier", "email") else "portability"
             if (category not in categories and not (revision or (check in ("home-path", "endpoint") and "privacy" in categories))
-                    or check in known):
+                    or check in known or (check == "endpoint" and "identifier" in checks and "privacy" in categories)
+                    or (check == "email" and "identifier" in checks and "privacy" in categories)):
                 continue
-            known.add(check)
+            example = illustrative(check, value)
+            if example and not revision and (path.startswith("tests/") or
+                    (check != "credential" and "identifier" not in checks)):
+                continue
+            if example and check == "credential":
+                if any(item.title == "Credential-like example or detection pattern" for item in findings):
+                    continue
+                title = "Credential-like example or detection pattern"
+                explanation = "The match resembles a placeholder or a detection rule. It was still withheld from AI."
+            else:
+                known.add(check)
             key = digest([identity, path, check, line, value]) if check != "credential" else ""
             global_key = digest(["global", path, check, line, value]) if key else ""
             if key and (key in exceptions or global_key in exceptions) and not revision:
                 continue
-            action = ("Rotate or revoke any exposed credential before considering history cleanup."
-                      if check == "credential" else "Review the reference and confirm its intended scope.")
+            action = {
+                "credential": ("Verify the value locally if this was intended as an example." if example else
+                               "Verify locally. Revoke or rotate confirmed credentials before history cleanup."),
+                "identifier": "Decide whether this identifier should stay or which configuration should replace it.",
+                "email": "Confirm whether the owner intended to publish this contact address.",
+                "endpoint": "Check who needs this endpoint and how deployments should configure it.",
+                "home-path": "Choose a portable location that preserves how the project uses this path.",
+            }[check]
             edits = []
             if not revision and line not in proposed:
                 if check == "home-path":
@@ -223,7 +273,7 @@ def inspect_text(path, text, categories, identifiers, exceptions, identity, revi
                     proposed.add(line)
                     action = ("Set the named environment variable before running Compose."
                               if check != "home-path" else "Use the current user's HOME directory.")
-            findings.append(Finding(category, "REVIEW_REQUIRED" if check in ("credential", "identifier") else "ADVISORY",
+            findings.append(Finding(category, "REVIEW_REQUIRED" if check in ("credential", "identifier") and not example else "ADVISORY",
                                     title, explanation, path, line, "Local " + ("history scan" if revision else "scan"),
                                     action, edits, revision, key if not revision else "",
                                     global_exception=global_key if not revision else ""))

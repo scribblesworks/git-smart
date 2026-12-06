@@ -3,14 +3,13 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
-from . import commit, staging, ui
+from . import batch, batch_cli, commit, staging, ui
 from .backends import backend
-from .config import settings
+from .config import batch_settings, settings
 from .git import Repo, SmartError, decode
 from .models import validate
 from .safety import check_context
@@ -19,26 +18,31 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def parser(action):
-    options = argparse.ArgumentParser(prog=f"git smart-{action}")
+    options = argparse.ArgumentParser(prog="git smart" if action == "batch" else f"git smart-{action}")
     for flag, description in {
         "dry-run": "analyze without changing Git state",
-        "yes": "execute the recommended action if there are no warnings",
         "json": "write structured results to stdout",
         "verbose": "show repository analysis counts",
         "debug": "show additional redacted diagnostics",
     }.items():
         options.add_argument(f"--{flag}", action="store_true", help=description)
+    if action != "batch":
+        options.add_argument("--yes", action="store_true",
+                             help="execute the recommended action if there are no warnings")
     options.add_argument("--backend", choices=["codex", "openai_compatible"])
     options.add_argument("--model")
     options.add_argument("--allow-sensitive", action="store_true",
                          help="authorize sending input flagged as sensitive")
+    if action == "batch":
+        batch_cli.add_options(options)
     if action == "add":
         options.add_argument("--all", action="store_true", help="show all groups for selection")
         options.add_argument("--interactive", action="store_true", help="open unit selection before approval")
+        options.add_argument("paths", nargs="*", help="starting paths relative to the current directory")
+    if action in ("add", "batch"):
         options.add_argument("--exclude", action="append", default=[], metavar="PATH",
                              help="skip a file or directory in analysis and staging (repeatable)")
-        options.add_argument("paths", nargs="*", help="starting paths relative to the current directory")
-    else:
+    if action == "commit":
         options.add_argument("--amend", action="store_true", help="amend HEAD explicitly")
     return options
 
@@ -53,7 +57,9 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *, s
                   limit, exclusions, args.allow_sensitive)
     if args.allow_sensitive:
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
-    print(f"Analyzing {'working tree and index' if action == 'add' else 'staged changes'} ({name})…",
+    subject = {"add": "working tree and index", "commit": "staged changes",
+               "batch": "working tree and preparing commit plan"}[action]
+    print(f"Analyzing {subject} ({name})…",
           file=sys.stderr, flush=True)
     if args.verbose or args.debug:
         print(f"Context: {len(payload.encode())} bytes, {len(set(paths))} paths.",
@@ -66,12 +72,12 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *, s
             result = provider.analyze(instruction + "\n\n" + payload, schema)
             validate(result, schema)
             return result
-        except SmartError:
-            if not interactive:
-                raise
-            print("AI request failed or the response was invalid.", file=sys.stderr)
-            if ui.ask("[R] Retry  [Q] Cancel [Q]: ", "q").lower() != "r":
-                raise
+        except SmartError as exc:
+            if interactive:
+                print("AI request failed or the response was invalid.", file=sys.stderr)
+                if ui.ask("[R] Retry  [Q] Cancel [Q]: ", "q").lower() == "r":
+                    continue
+            raise SmartError(str(exc), code="backend-request", category="backend_errors") from exc
 
 
 def report(args, data, human):
@@ -135,14 +141,18 @@ def pick_units(repo, plan, ids):
             chosen.symmetric_difference_update({plan.units[int(answer) - 1].id})
 
 
+def local_paths(repo, values):
+    origin = repo.root / os.environ["GIT_PREFIX"] if "GIT_PREFIX" in os.environ else Path.cwd()
+    paths = [os.path.relpath(origin / path, repo.root) for path in values]
+    if any(path == ".." or path.startswith("../") for path in paths):
+        raise SmartError("Starting and excluded paths must be inside the repository.")
+    return paths
+
+
 def smart_add(repo, args, config, interactive):
     limit = config[2]
-    origin = repo.root / os.environ["GIT_PREFIX"] if "GIT_PREFIX" in os.environ else Path.cwd()
-    seeds = [os.path.relpath(origin / path, repo.root) for path in args.paths]
-    excluded = tuple(dict.fromkeys(os.path.relpath(origin / path, repo.root)
-                                   for path in args.exclude))
-    if any(path == ".." or path.startswith("../") for path in (*seeds, *excluded)):
-        raise SmartError("Starting and excluded paths must be inside the repository.")
+    seeds = local_paths(repo, args.paths)
+    excluded = tuple(dict.fromkeys(local_paths(repo, args.exclude)))
     seeds = [seed for seed in seeds if not any(
         path == "." or seed == path or seed.startswith(path + "/") for path in excluded
     )]
@@ -227,6 +237,12 @@ def smart_add(repo, args, config, interactive):
         return 0
 
 
+def show_commit_output(result):
+    for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
+        if output:
+            print(ui.clean(decode(output)), file=stream, end="")
+
+
 def smart_commit(repo, args, config, interactive):
     guidance = ""
     while True:
@@ -271,21 +287,8 @@ def smart_commit(repo, args, config, interactive):
                     break
             if answer == "r":
                 continue
-        if commit.CommitPlan.capture(repo, args.amend) != plan:
-            raise SmartError("Repository changed since analysis. Reanalyze.")
-        result = subprocess.run(
-            ["git", "commit", *(["--amend"] if args.amend else []), "-F", "-"],
-            cwd=repo.root, env=dict(os.environ, GIT_INDEX_FILE=os.fspath(repo.index)),
-            input=proposed.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        if not args.json:
-            for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
-                if output:
-                    print(ui.clean(decode(output)), file=stream, end="")
-        if result.returncode:
-            raise SmartError(f"Git commit failed (exit {result.returncode}).")
-        head = repo.revision("HEAD").decode()
-        actual = decode(repo.git("log", "-1", "--format=%B")).strip() + "\n"
+        head, actual = commit.execute(repo, plan, proposed,
+                                      output=None if args.json else show_commit_output)
         data.update(status="committed", commit=head, message=actual)
         report(args, data, ui.color(f"Commit confirmed: {head[:12]}", 32))
         return 0
@@ -296,10 +299,17 @@ def main(action):
     args = options.parse_args()
     if action == "add" and args.yes and (args.all or args.interactive):
         options.error("--yes cannot be combined with --all or --interactive")
+    if action == "batch":
+        if args.max_commits is not None and args.max_commits < 1:
+            options.error("--max-commits requires a positive integer")
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()
-                   and not (args.json or args.yes or args.dry_run))
+                   and not (args.json or getattr(args, "yes", False) or args.dry_run))
     try:
         config = settings(action, args)
+        if action == "batch":
+            return batch_cli.run(Repo(), args, config, interactive, analyze=analyze,
+                                 local_paths=local_paths, show_commit_output=show_commit_output,
+                                 defaults=batch_settings())
         return {"add": smart_add, "commit": smart_commit}[action](
             Repo(), args, config, interactive
         )
@@ -309,6 +319,12 @@ def main(action):
     except (SmartError, OSError) as exc:
         error = str(exc) if isinstance(exc, SmartError) else "A required file or executable could not be accessed."
         if args.json:
-            print(json.dumps({"status": "error", "error": error}))
+            data = {"status": "error", "error": error}
+            if action == "batch":
+                data["warnings"] = [batch.warning(
+                    getattr(exc, "code", "repository-access"), "BLOCKING",
+                    getattr(exc, "category", "repository_state"), error,
+                )]
+            print(json.dumps(data))
         print(f"Error: {error}", file=sys.stderr)
         return 2

@@ -16,7 +16,7 @@ def settings(action, args):
         path = config_path()
         config = tomllib.loads(path.read_text()) if path.exists() else {}
         general = config.get("general", {})
-        command = config.get(f"smart_{action}", {})
+        command = config.get("smart" if action == "batch" else f"smart_{action}", {})
         name = (args.backend or os.getenv("GIT_SMART_BACKEND")
                 or command.get("backend") or general.get("backend", "codex"))
         options = config.get("backends", {}).get(name, {}).copy()
@@ -30,3 +30,23 @@ def settings(action, args):
         return name, options, limit, exclusions
     except (ValueError, TypeError, OSError, AttributeError) as exc:
         raise SmartError("Invalid user configuration.") from exc
+
+
+def batch_settings():
+    try:
+        path = config_path()
+        config = tomllib.loads(path.read_text()) if path.exists() else {}
+        options = config.get("smart", {})
+        mode = options.get("mode", "interactive")
+        publish = options.get("push", {})
+        enabled = publish.get("enabled", False)
+        include = publish.get("allow_existing_unpublished_commits", False)
+        remote = publish.get("remote", "origin")
+        maximum = options.get("max_commits")
+        if (mode not in ("interactive", "auto") or type(enabled) is not bool
+                or type(include) is not bool or not isinstance(remote, str)
+                or (maximum is not None and (type(maximum) is not int or maximum < 1))):
+            raise ValueError
+        return mode, maximum, enabled, include, remote
+    except (ValueError, TypeError, OSError, AttributeError) as exc:
+        raise SmartError("Invalid batch configuration.") from exc

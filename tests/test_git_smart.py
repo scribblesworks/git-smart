@@ -23,17 +23,61 @@ import sys
 from pathlib import Path
 
 args = sys.argv
-_, payload = sys.stdin.read().split("\n\n", 1)
+prompt, payload = sys.stdin.read().split("\n\n", 1)
 # The prompt may have several paragraphs. Its final paragraph is JSON.
 payload = json.loads(payload[payload.rfind("\n\n") + 2:] if "\n\n" in payload else payload)
 context = payload["untrusted_repository_data"]
 if os.getenv("TEST_CAPTURE"):
-    Path(os.environ["TEST_CAPTURE"]).write_text(json.dumps(context))
+    path = Path(os.environ["TEST_CAPTURE"])
+    path.write_text(json.dumps(context))
+    with path.with_suffix(".calls").open("a") as calls:
+        calls.write("call\n")
 mode = os.environ.get("TEST_MODE")
 if mode == "fail":
     sys.exit(1)
 if mode == "invalid":
     result = {"unexpected": "execute touch forbidden"}
+elif prompt.startswith("Plan coherent commits"):
+    groups = []
+    for i, unit in enumerate(context["units"], 1):
+        groups.append(dict(id=f"group-{i}", description=f"Apply change {i}",
+                           reasoning="Independent change", units=[unit["id"]],
+                           includes_staged=False, depends_on=[], warnings=[],
+                           message=dict(type="fix", scope="batch", subject=f"apply change {i}",
+                                        body="", breaking_change="", footers=[])))
+    if context["staged_diff"] and mode != "unassigned":
+        groups.insert(0, dict(id="staged", description="Commit existing index",
+                              reasoning="Already staged", units=[], includes_staged=True,
+                              depends_on=[], warnings=[], message=dict(
+                                  type="fix", scope="batch", subject="commit existing index",
+                                  body="", breaking_change="", footers=[])))
+    if mode == "review" and len(groups) >= 3:
+        groups[0]["warnings"] = [dict(code="review", severity="REVIEW_REQUIRED",
+                                     category="ambiguous_grouping", units=groups[0]["units"],
+                                     explanation="Needs review", resolution="Inspect the patch")]
+        groups[1]["depends_on"] = [groups[0]["id"]]
+        groups[2]["warnings"] = [dict(code="advisory", severity="ADVISORY",
+                                     category="generated_files", units=[], explanation="Context",
+                                     resolution="")]
+    if mode == "demo":
+        groups[0]["message"].update(scope="auth", subject="preserve sessions during refresh")
+        groups[1]["message"].update(type="chore", scope="logging", subject="simplify diagnostics")
+    if mode == "cycle":
+        groups[0]["depends_on"] = [groups[0]["id"]]
+    if mode == "ungrouped":
+        groups.pop()
+    if mode == "bad-message":
+        groups[0]["message"]["subject"] = "invalid\nheader"
+    if mode in ("changed-index", "changed-head", "changed-worktree"):
+        import subprocess
+        repo = Path(os.environ["TEST_REPO"])
+        if mode == "changed-index":
+            subprocess.run(["git", "-C", repo, "add", "a"], check=True)
+        if mode == "changed-head":
+            subprocess.run(["git", "-C", repo, "commit", "--allow-empty", "-qm", "test race"], check=True)
+        if mode == "changed-worktree":
+            (repo / "a").write_text("changed outside the plan")
+    result = dict(groups=groups)
 elif "units" in context:
     units = [unit["id"] for unit in context["units"]]
     groups = [dict(id="feature", description="Add session retention", units=units[:1],
@@ -56,7 +100,7 @@ Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(result
 '''
 
 
-class GitSmartTest(unittest.TestCase):
+class GitFixture(unittest.TestCase):
     def setUp(self):
         self.show_demo = bool(os.getenv("GIT_SMART_SHOW_DEMO"))
         options = tempfile.TemporaryDirectory()
@@ -80,7 +124,7 @@ class GitSmartTest(unittest.TestCase):
         wrapper = self.temp / "codex-wrapper"
         self.capture = self.temp / "capture"
         self.mode = self.temp / "mode"
-        wrapper.write_text(f'#!/bin/sh\nTEST_CAPTURE="{self.capture}" TEST_MODE=$(cat "{self.mode}") exec "{self.fake}" "$@"\n')
+        wrapper.write_text(f'#!/bin/sh\nTEST_CAPTURE="{self.capture}" TEST_REPO="{self.work}" TEST_MODE=$(cat "{self.mode}") exec "{self.fake}" "$@"\n')
         wrapper.chmod(0o755)
         self.mode.write_text("")
         (config / "config.toml").write_text(f'[backends.codex]\ncommand = "{wrapper}"\n')
@@ -116,9 +160,9 @@ class GitSmartTest(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
-    def terminal(self, action, steps, code=0):
+    def terminal(self, action, steps, code=0, args=()):
         master, slave = pty.openpty()
-        process = subprocess.Popen([ROOT / "bin" / f"git-smart-{action}"], cwd=self.work,
+        process = subprocess.Popen([ROOT / "bin" / f"git-smart-{action}", *args], cwd=self.work,
                                    env=self.env, stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         output = bytearray()
@@ -151,6 +195,8 @@ class GitSmartTest(unittest.TestCase):
                 process.wait()
             os.close(master)
 
+
+class GitSmartTest(GitFixture):
     def test_multiple_files_and_hunks_preserve_existing_index(self):
         before = "token = old\n" + "keep\n" * 8 + "logger = old\n"
         self.seed({"auth.py": before, "tests/auth.txt": "old\n", "README.md": "old\n",
@@ -379,7 +425,7 @@ class GitSmartTest(unittest.TestCase):
         script("install.sh")
         config = self.home / ".config/git-smart/config.toml"
         self.assertIn("codex-wrapper", config.read_text())
-        for alias in ("sa", "sc", "smart-add", "smart-commit"):
+        for alias in ("sa", "sc", "smart-add", "smart-commit", "smart", "sm"):
             self.assertIn(b"usage:", self.git(alias, "-h"))
         self.seed({"nested/base": "old\n"})
         worktree = self.temp / "other"
@@ -398,6 +444,9 @@ class GitSmartTest(unittest.TestCase):
         self.assertEqual(self.git("config", "--global", "alias.mine"), b"status\n")
         self.assertEqual(self.git("config", "--global", "alias.sc"), b"status\n")
         self.assertFalse((self.home / ".local/bin/git-smart-add").exists())
+        self.assertFalse((self.home / ".local/bin/git-smart-batch").exists())
+        self.assertFalse(subprocess.run(["git", "config", "--global", "--get", "alias.sm"],
+                                        env=self.env, capture_output=True).stdout)
         script("uninstall.sh", "--remove-config")
         self.assertFalse(config.exists())
 

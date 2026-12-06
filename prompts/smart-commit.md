@@ -11,3 +11,8 @@ Never invent issue references, claims, motivations or attribution. List
 independent staged concerns and warnings if the proposed commit may be mixed.
 Use an empty footers array unless the staged evidence supports a conventional
 trailer. Put breaking change details in breaking_change only.
+
+Prefer a lowercase imperative subject unless a proper name, acronym or
+repository convention needs capitals. Leave the body empty if it would repeat
+the subject. Report concerns about commit scope, staging or version control;
+do not audit deployment readiness.

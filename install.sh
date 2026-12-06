@@ -15,13 +15,14 @@ alias_value() {
 }
 
 alias_keys() {
-    printf '%s\n' smart-add sa smart-commit sc
+    printf '%s\n' smart-add sa smart-commit sc smart sm
 }
 
 action_for() {
     case $1 in
         sa|smart-add) printf add ;;
-        *) printf commit ;;
+        sc|smart-commit) printf commit ;;
+        *) printf batch ;;
     esac
 }
 
@@ -36,7 +37,7 @@ for key in $(alias_keys); do
     fi
 done
 
-for action in add commit; do
+for action in add commit batch; do
     target=$bin_dir/git-smart-$action
     source=$root/bin/git-smart-$action
     if [ -e "$target" ] || [ -L "$target" ]; then
@@ -49,7 +50,7 @@ for action in add commit; do
 done
 
 mkdir -p -- "$bin_dir" "$config_dir"
-for action in add commit; do
+for action in add commit batch; do
     target=$bin_dir/git-smart-$action
     if [ ! -L "$target" ]; then
         ln -s -- "$root/bin/git-smart-$action" "$target"

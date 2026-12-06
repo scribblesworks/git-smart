@@ -1,0 +1,151 @@
+{
+  "type": "object",
+  "properties": {
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "reasoning": {
+            "type": "string"
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "includes_staged": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "feat",
+                  "fix",
+                  "refactor",
+                  "perf",
+                  "docs",
+                  "test",
+                  "build",
+                  "ci",
+                  "chore",
+                  "style",
+                  "revert"
+                ]
+              },
+              "scope": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "breaking_change": {
+                "type": "string"
+              },
+              "footers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "scope",
+              "subject",
+              "body",
+              "breaking_change",
+              "footers"
+            ],
+            "additionalProperties": false
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "INFO",
+                    "ADVISORY",
+                    "REVIEW_REQUIRED"
+                  ]
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "sensitive_content",
+                    "ambiguous_grouping",
+                    "generated_files",
+                    "partial_staging",
+                    "dependencies",
+                    "behavioral_risk"
+                  ]
+                },
+                "units": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "explanation": {
+                  "type": "string"
+                },
+                "resolution": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "severity",
+                "category",
+                "units",
+                "explanation",
+                "resolution"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "description",
+          "reasoning",
+          "units",
+          "depends_on",
+          "includes_staged",
+          "message",
+          "warnings"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "groups"
+  ],
+  "additionalProperties": false
+}

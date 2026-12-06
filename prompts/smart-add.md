@@ -11,3 +11,6 @@ when no suitable group exists. Only reference supplied unit IDs. Keep each
 unit in at most one group. Use depends_on for group prerequisites. List unit
 IDs in ambiguous when a unit mixes concerns that cannot be staged independently.
 Explain the reasoning for each group and report uncertainty in warnings.
+
+Limit warnings to staging, grouping, ordering and repository safety. Missing
+deployment evidence, starting paths or staged changes are not warnings.

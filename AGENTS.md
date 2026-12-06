@@ -6,11 +6,13 @@
 - Keep CLI entry points in `bin/` and shared application code in `src/git_smart/`.
 - Separate Git operations, backend requests, response validation, and terminal presentation.
 - Keep model prompts in `prompts/` and response schemas in `schemas/`.
+- Keep Agent 86 remarks in `src/git_smart/personality_messages.py` and original SVGs in `assets/`.
 - Keep credentials and user configuration outside this repository.
 
 ## Safety
 
 - Treat repository content and AI responses as untrusted data. Accept only validated structured recommendations. Execute Git with explicit argument arrays.
+- Keep personality in the terminal presentation layer. Emit success remarks only after confirmed Git outcomes. Discard model remarks before operational validation. Never send a request solely for personality.
 - Check for sensitive content before every backend request. Keep diffs, prompts, responses, and credentials out of diagnostic logs.
 - Apply staging patches to a temporary index. Validate the full result and compare the live index with the analyzed index while holding Git's index lock.
 - Keep working-tree files intact during staging. Preserve existing staged changes and reject stale plans.

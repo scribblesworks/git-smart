@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title desc">
+  <title id="title">Git Smart Agent 86</title>
+  <desc id="desc">A cream branching diagram on a muted orange field with a charcoal frame.</desc>
+  <rect x="1" y="1" width="190" height="190" rx="32" fill="#222725" stroke="#61645D" stroke-width="2"/>
+  <path d="M35 37H126L157 68V155H66L35 124Z" fill="#C7623B"/>
+  <path d="M50 52H69M123 140H142" fill="none" stroke="#974328" stroke-width="3"/>
+  <path d="M75 67V125M75 100L117 72" fill="none" stroke="#FFF1D6" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#FFF1D6">
+    <circle cx="75" cy="62" r="11"/>
+    <circle cx="75" cy="130" r="11"/>
+    <circle cx="120" cy="70" r="11"/>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title desc">
+  <title id="title">The Shoe Phone</title>
+  <desc id="desc">A brown dress shoe with a cream telephone keypad and radio signal marks.</desc>
+  <rect x="1" y="1" width="190" height="190" rx="32" fill="#222725" stroke="#61645D" stroke-width="2"/>
+  <path d="M33 85c9 5 19 7 29 5l17-13c4-3 8-2 12 1l29 23 31 8c13 4 21 13 18 23l-20 9H36c-9-3-13-10-11-20Z" fill="#B8724D" stroke="#E0AC7B" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M25 124c36 8 94 7 142-1l1 9c-8 11-30 14-57 14H29l-5-8Z" fill="#654133" stroke="#E0AC7B" stroke-width="3" stroke-linejoin="round"/>
+  <path d="m117 105-5 19m8-18 30 8M39 93l-4 19" fill="none" stroke="#74432F" stroke-width="3" stroke-linecap="round"/>
+  <path d="m72 97 15-11 27 20-13 14-31-15c-4-2-3-5 2-8Z" fill="#FFF1D6"/>
+  <g fill="#654133" transform="translate(82 96) rotate(37)">
+    <circle cx="0" cy="0" r="2"/><circle cx="7" cy="0" r="2"/><circle cx="14" cy="0" r="2"/>
+    <circle cx="0" cy="6" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="14" cy="6" r="2"/>
+  </g>
+  <path d="M96 68a13 13 0 0 1 15 5m-12-15a23 23 0 0 1 23 9" fill="none" stroke="#FFF1D6" stroke-width="3" stroke-linecap="round"/>
+</svg>

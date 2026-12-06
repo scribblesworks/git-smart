@@ -1,6 +1,17 @@
 # Git Smart
 
-Git Smart provides two independent commands and a batch workflow. `git sa` recommends and stages one group of related changes. `git sc` proposes a Conventional Commit message for the staged changes. Use `git smart` or `git sm` to plan a series of commits. Interactive approval is the default.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img src="assets/logo.svg" alt="git-smart — Taking the KAOS out of Git." width="680">
+</picture>
+
+**Taking the KAOS out of your working tree.**
+
+**AI-assisted staging, committing, and publishing.**
+
+Use `git sa` to stage related files or hunks, `git sc` to write a Conventional
+Commit message for staged changes, or `git sm` to plan a series of commits and
+optionally publish them. Interactive approval is the default.
 
 ## Install
 
@@ -216,6 +227,54 @@ remote = "origin"
 allow_existing_unpublished_commits = false
 ```
 
+## Terminal personality
+
+Agent 86 is the default for terminal sessions. The remarks follow the
+operation's actual progress. Set a different style for one command with
+`--personality classic`, `--personality silent`, or `--personality agent86`.
+Use `-q` or `--quiet` for the same concise output as `silent`.
+
+| Mode | Output |
+| --- | --- |
+| `agent86` | Standard output with occasional spy-themed remarks. |
+| `classic` | Standard operational output. |
+| `silent` | Essential results, warnings, errors, and prompts. Explicit verbose and debug diagnostics remain available. |
+
+Remarks are suppressed in `--json` and when input or output is redirected.
+The default frequency allows one opening and one closing remark, with an
+extra remark for certain warnings. Large batches use the same limit.
+
+Example from an interactive test run:
+
+```text
+Commit confirmed: ce962ee0e552
+And loving it.
+```
+
+Set persistent preferences in the user configuration:
+
+```toml
+[ui]
+personality = "agent86"         # agent86, classic, silent
+personality_source = "hybrid"   # hybrid, local, ai
+```
+
+- **Local** uses the curated message library only. It adds no prompt text,
+  schema fields, or AI token usage for personality.
+- **Hybrid** can request a short analysis remark in an existing operational
+  response and uses the local library when a suitable remark is unavailable.
+  When a local opening has already printed, such as in an automatic batch,
+  the request skips the personality field.
+- **AI** displays a suitable analysis remark when one is returned. Other
+  events and rejected remarks are silent.
+
+Personality never makes a separate AI request. Strict structured-output
+providers receive a nullable field. Git Smart discards missing, malformed, or
+unsafe display data from decoded responses before validating operational
+fields. Model remarks use a restricted vocabulary and can describe only
+analysis. If your provider rejects the extended schema, select `local` to
+use the standard request format.
+
 ## Command reference
 
 | Option | Commands | Behavior |
@@ -228,6 +287,8 @@ allow_existing_unpublished_commits = false
 | `--model NAME` | All | Set the model for this invocation. |
 | `--allow-sensitive` | All | Permit transmission of content that matches the sensitive path or content checks. Review it first. |
 | `--verbose`, `--debug` | All | Show payload size and path count. Debug also shows the configured size limit. |
+| `--personality MODE` | All | Override the terminal personality for this command. |
+| `-q`, `--quiet` | All | Use silent mode. |
 | `[PATH ...]` | Add | Give the model starting paths. The full eligible change set remains in scope. |
 | `--all` | Add | Show details for every group. All groups are selectable by number by default. |
 | `--interactive` | Add | Open the unit selector before approval. |
@@ -350,3 +411,20 @@ The tests use temporary repositories, homes, and bare remotes. They use mocked b
 ```sh
 GIT_SMART_SHOW_DEMO=1 python3 -m unittest discover -s tests -v
 ```
+
+### Contribute a remark or an illustration
+
+Add short, single-line remarks to
+[`personality_messages.py`](src/git_smart/personality_messages.py) under the
+event that actually happened. Keep warnings and errors meaningful without
+the remark. Add new events at presentation call sites after the corresponding
+Git result is confirmed. Keep the optional AI instructions in
+[`prompts/personality.md`](prompts/personality.md) and its response schema in
+[`schemas/personality.json`](schemas/personality.json).
+
+The original SVGs include the [Agent 86 icon](assets/icon.svg),
+[dark wordmark](assets/logo.svg), [light wordmark](assets/logo-light.svg),
+[fedora](assets/fedora.svg), and [shoe phone](assets/shoe-phone.svg).
+
+Git Smart is an independent project with a fond nod to the 1965 television
+comedy *Get Smart*. It has no affiliation with the series or its rights holders.

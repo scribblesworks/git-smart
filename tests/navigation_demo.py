@@ -1,0 +1,34 @@
+"""Interactive fixture for demonstrating screen replacement without Git or AI."""
+
+import os
+from pathlib import Path
+
+import terminal_demo
+from git_smart import batch_view
+
+
+class FixtureRepo:
+    root = Path.cwd()
+
+    def git(self, command, variable, check):
+        assert command == "var"
+        if variable == "GIT_PAGER":
+            return os.getenv("GIT_PAGER", "less").encode()
+        if variable == "GIT_EDITOR":
+            return os.getenv("GIT_EDITOR", "vi").encode()
+        raise AssertionError(variable)
+
+
+def main():
+    groups, snapshot, units = terminal_demo.fixture()
+    view = batch_view.PlanView(groups, snapshot, units, withheld={"gateway/.env.example": "filename"})
+    decision, _ = batch_view.approve(FixtureRepo(), groups, view, None)
+    if decision == "q":
+        print("Batch cancelled.\nNo changes were staged or committed by Git Smart.")
+        return 130
+    print("Demo complete.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

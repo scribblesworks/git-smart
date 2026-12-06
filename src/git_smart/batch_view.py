@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 
 from . import batch, commit, staging, ui
 from .git import SmartError, decode
+from .screens import Screens
 from .safety import safe_path
 
 STATUS = {
@@ -78,16 +79,21 @@ class PlanView:
             self.out.text(f"[{self.numbers[key]}] {description}",
                           prefix=indent if detail else indent + "Depends on ", role="dependency")
 
-    def group_warnings(self, group, *, indent="    ", detail=False):
-        for warning in group.warnings:
+    def group_warnings(self, group, *, indent="    ", detail=False, show_single_path=False):
+        seen_paths = set()
+        include_paths = detail and (show_single_path or len(self.files(group, False)) != 1)
+        for index, warning in enumerate(group.warnings):
+            if detail and index:
+                self.out.blank()
             self.out.warning(warning["severity"], warning["explanation"], indent=indent,
                              resolution=warning["resolution"] if detail else "")
-            if detail:
+            if include_paths:
                 paths = {self.by_reference[ref].path for ref in warning["units"] if ref in self.by_reference}
-                for path in sorted(paths):
+                for path in sorted(paths - seen_paths):
                     self.out.text(ui.filename(path), prefix=indent + "  ", role="file")
+                seen_paths.update(paths)
 
-    def plan(self, decisions, *, verbose=False, compact=True):
+    def plan(self, decisions, *, verbose=False, compact=True, approved=()):
         out = self.out
         out.heading("Proposed commit plan", blank=True)
         out.text(ui.count_label(len(self.groups), "logical change group"))
@@ -99,8 +105,13 @@ class PlanView:
             indent = " " * (self.number_width + 1)
             self.file_list(group, compact=compact and not verbose, indent=indent)
             status = decisions.get(group.id)
-            if status in ("dependency", "index"):
+            if group.id in approved and group.review:
+                out.text("Approved for execution", prefix=indent, role="success")
+            if status in ("dependency", "index", "limit"):
                 out.text(f"Deferred: {STATUS[status]}.", prefix=indent, role="dependency")
+            elif status in ("skipped", "unselected"):
+                label = "Skipped by user" if status == "skipped" else "Not selected"
+                out.text(label, prefix=indent, role="file")
             if group.depends_on or group.warnings:
                 out.blank()
             self.dependencies(group, indent=indent)
@@ -116,6 +127,7 @@ class PlanView:
                    ("Blocked", counts["blocked"] + counts["index"])]
         for label, size in (("Awaiting prerequisites", counts["dependency"]),
                             ("Beyond commit limit", counts["limit"]),
+                            ("Skipped groups", counts["skipped"]), ("Not selected", counts["unselected"]),
                             ("Excluded paths", len(self.excluded)), ("Withheld paths", len(self.withheld)),
                             ("Ungrouped paths", len(self.ungrouped))):
             if size:
@@ -170,16 +182,16 @@ class PlanView:
         if group.warnings:
             out.heading("Warnings", blank=True)
             out.blank()
-            self.group_warnings(group, indent="  ", detail=True)
+            self.group_warnings(group, indent="  ", detail=True, show_single_path=warnings_only)
             if group.review:
                 out.text("Approval applies to this group only. It does not authorize sending sensitive content.")
 
-    def diff(self, repo, group):
+    def diff(self, group):
         diff = self.snapshot.staged if group.includes_staged else b""
         units = [self.units[key] for key in group.units]
         diff += staging.selected_patch(units)
         additions = [f"{ui.filename(unit.path)}\n{decode(unit.preview)}" for unit in units if unit.kind == "new"]
-        ui.pager(repo, safe_path("\n".join([decode(diff), *additions])))
+        return safe_path("\n".join([decode(diff), *additions]))
 
     def hunks(self, group):
         self.out.heading("File and hunk details", blank=True)
@@ -198,51 +210,6 @@ def indices(numbers, size):
     return result if len(set(result)) == len(result) and all(0 <= n < size for n in result) else None
 
 
-def edit_message(repo, group):
-    try:
-        group.message = commit.validate_message(ui.edit(repo, group.message))
-    except SmartError as exc:
-        ui.Display().warning("REVIEW_REQUIRED", str(exc))
-
-
-def group_menu(repo, view, group, approvals, skipped, *, warning_only=False):
-    while True:
-        view.detail(group, warnings_only=warning_only)
-        actions = [("D", "View complete diff"), ("F", "View file and hunk details")]
-        if group.warnings and not warning_only:
-            actions.append(("W", "Review warnings"))
-        actions.append(("E", "Edit commit message"))
-        if group.review and not group.blocked and group.id not in approvals and group.id not in skipped:
-            actions.append(("A", "Approve this group for execution"))
-        actions.append(("U", "Restore group") if group.id in skipped else ("S", "Skip group"))
-        actions.append(("B", "Return to plan"))
-        view.out.actions(actions)
-        answer = ui.ask("Selection [B]: ", "b").lower()
-        if answer in ("b", "q"):
-            return
-        if answer == "d":
-            view.diff(repo, group)
-        elif answer == "f":
-            view.hunks(group)
-        elif answer == "w" and group.warnings:
-            warning_only = True
-        elif answer == "e":
-            edit_message(repo, group)
-        elif answer == "a" and any(key == "A" for key, _ in actions):
-            if ui.ask("Approve this review-required group? [y/N]: ", "n").lower() == "y":
-                approvals.add(group.id)
-                view.out.text("Group approved.")
-        elif answer == "s" and group.id not in skipped:
-            skipped.add(group.id)
-            approvals.discard(group.id)
-            view.out.text("Group marked to skip.")
-        elif answer == "u" and group.id in skipped:
-            skipped.remove(group.id)
-            view.out.text("Group restored to selection.")
-        else:
-            view.out.text("Choose one of the available actions.")
-
-
 def main_menu(view, eligible):
     actions = []
     if eligible:
@@ -257,91 +224,257 @@ def main_menu(view, eligible):
     view.out.blank()
 
 
-def approve(repo, groups, view, maximum):
-    approvals, skipped = set(), set()
-    selected = groups
-    while True:
-        decisions = batch.schedule(selected, approvals, bool(view.snapshot.staged), maximum, skipped)
+class Review:
+    """Keep decisions independent of the stack of rendered views."""
+
+    def __init__(self, repo, groups, view, maximum, screens, verbose):
+        self.repo, self.groups, self.view = repo, groups, view
+        self.screens, self.maximum, self.verbose = screens, maximum, verbose
+        self.stack = [("plan", None)]
+        self.selected = groups
+        self.approved = set()
+        self.skipped = set()
+        self.notice = ""
+
+    def ask(self, render, label, default="b"):
+        def draw(out):
+            previous, self.view.out = self.view.out, out
+            try:
+                render()
+                if self.notice:
+                    out.text(self.notice)
+                    out.blank()
+            finally:
+                self.view.out = previous
+
+        answer = self.screens.ask(draw, label, default).lower().split()
+        self.notice = ""
+        return answer
+
+    def decisions(self):
+        chosen = batch.schedule(self.selected, self.approved, bool(self.view.snapshot.staged),
+                                self.maximum, self.skipped)
+        return {group.id: chosen.get(group.id, "unselected") for group in self.groups}
+
+    def order(self, numbers):
+        picked = indices(numbers, len(self.groups))
+        if not picked:
+            self.notice = "Enter distinct group numbers in execution order."
+            return False
+        reordered = [self.groups[index] for index in picked]
+        prior = set()
+        for group in reordered:
+            if set(group.depends_on) - prior or (group.includes_staged and prior):
+                self.notice = "Select prerequisites first. Put the group with existing staged changes first."
+                return False
+            prior.add(group.id)
+        self.selected = reordered
+        return True
+
+    def render_order(self):
+        out = self.view.out
+        out.heading("Selected execution order", blank=True)
+        for group in self.selected:
+            out.text(group.message.splitlines()[0], prefix=f"  [{self.view.numbers[group.id]}] ")
+
+    def plan(self):
+        decisions = self.decisions()
         eligible = sum(status == "eligible" for status in decisions.values())
-        main_menu(view, eligible)
-        answer = ui.ask("Selection [Q]: ", "q").lower().split()
+
+        def render():
+            self.view.plan(decisions, approved=self.approved, verbose=self.verbose)
+            if self.selected != self.groups:
+                self.render_order()
+            main_menu(self.view, eligible)
+
+        answer = self.ask(render, "Selection [Q]: ", "q")
         action, *numbers = answer or ["q"]
         if action in ("q", "r") and not numbers:
             return action, set()
         if action == "a" and eligible and not numbers:
-            return [group for group in selected if group.id not in skipped], approvals
+            return [group for group in self.selected if group.id not in self.skipped], self.approved
         if action == "i" and not numbers:
-            for group in selected:
-                if group.blocked or group.id in skipped:
-                    continue
-                view.detail(group)
-                while True:
-                    view.out.actions((("Y", "Approve group"), ("E", "Edit commit message"),
-                                      ("S", "Skip group"), ("B", "Return to plan")))
-                    choice = ui.ask("Selection [S]: ", "s").lower()
-                    if choice in ("b", "q"):
-                        break
-                    if choice == "e":
-                        edit_message(repo, group)
-                    elif choice in ("y", "s"):
-                        if choice == "y":
-                            approvals.add(group.id)
-                        else:
-                            skipped.add(group.id)
-                            approvals.discard(group.id)
-                        break
-                    else:
-                        view.out.text("Choose approve, edit, skip, or back.")
-                if choice in ("b", "q"):
-                    break
-            continue
-        if action == "w" and not numbers:
-            view.out.heading("Warning review", blank=True)
-            view.summary(decisions)
-            warned = [group for group in groups if group.warnings]
-            for group in warned:
-                view.detail(group, warnings_only=True)
-            value = ui.ask("Group number to review, or Enter to return: ", "b").split()
-            if value == ["b"] or value == ["q"]:
-                continue
-            picked = indices(value, len(groups))
-            if picked is not None and len(picked) == 1 and groups[picked[0]].warnings:
-                group_menu(repo, view, groups[picked[0]], approvals, skipped, warning_only=True)
+            remaining = [group for group in self.selected if group.id not in self.skipped and not group.blocked]
+            if remaining:
+                self.stack.append(("individual", iter(remaining)))
+                self.next_individual()
             else:
-                view.out.text("Enter a displayed group number with warnings.")
-            continue
-        if action in ("d", "e", "s") and not numbers:
-            prompt = ("Group numbers in execution order [B to return]: " if action == "s"
-                      else "Group number [B to return]: ")
-            numbers = ui.ask(prompt, "b").lower().split()
-            if numbers in (["b"], ["q"]):
-                continue
-        if not numbers and action.isascii() and action.isdecimal():
-            picked = indices([action], len(groups))
-            if picked:
-                group_menu(repo, view, groups[picked[0]], approvals, skipped)
-                continue
-        picked = indices(numbers, len(groups))
-        if action in ("d", "e") and picked is not None:
-            for index in picked:
-                if action == "d":
-                    view.diff(repo, groups[index])
-                else:
-                    edit_message(repo, groups[index])
-            continue
-        if action == "s" and picked is not None:
-            reordered = [groups[index] for index in picked]
-            prior = set()
-            for group in reordered:
-                if set(group.depends_on) - prior or (group.includes_staged and prior):
-                    view.out.text("Select prerequisites first. Put the group with existing staged changes first.")
-                    break
-                prior.add(group.id)
+                self.notice = "No selected groups can be reviewed individually."
+            return None
+        if action == "w" and not numbers and (self.view.warnings or any(g.warnings for g in self.groups)):
+            self.stack.append(("warnings", None))
+            return None
+        if action == "s":
+            if numbers:
+                self.order(numbers)
             else:
-                selected = reordered
-                view.out.heading("Selected execution order", blank=True)
-                for group in selected:
-                    view.out.text(group.message.splitlines()[0], prefix=f"  [{view.numbers[group.id]}] ")
-                continue
-            continue
-        view.out.text("Invalid selection. Choose an action or enter a displayed group number.")
+                self.stack.append(("order", None))
+            return None
+        if action in ("d", "e"):
+            if not numbers:
+                self.stack.append(("pick", action))
+            else:
+                self.inspect_selection(action, numbers)
+            return None
+        picked = indices([action], len(self.groups)) if not numbers else None
+        if picked is not None:
+            self.stack.append(("group", self.groups[picked[0]]))
+        else:
+            self.notice = "Invalid selection. Choose an action or enter a displayed group number."
+        return None
+
+    def next_individual(self):
+        iterator = self.stack[-1][1]
+        group = next(iterator, None)
+        if group is None:
+            self.stack.pop()
+        else:
+            self.stack.append(("individual-group", group))
+
+    def edit(self, group):
+        try:
+            with self.screens.suspended():
+                group.message = commit.validate_message(ui.edit(self.repo, group.message))
+            self.notice = "Commit message updated."
+        except SmartError as exc:
+            self.notice = str(exc)
+
+    def diff(self, group):
+        ui.review_diff(self.screens, self.repo, self.view.diff(group),
+                       f"Complete diff for group [{self.view.numbers[group.id]}]")
+
+    def inspect_selection(self, action, numbers):
+        picked = indices(numbers, len(self.groups))
+        if picked is None:
+            self.notice = "Enter a displayed group number."
+            return
+        for index in picked:
+            group = self.groups[index]
+            (self.diff if action == "d" else self.edit)(group)
+
+    def choose(self, kind, action):
+        def render():
+            if kind == "order":
+                self.view.out.heading("Select and reorder groups")
+                self.render_order()
+                return
+            self.view.out.heading("Inspect diff" if action == "d" else "Edit commit message")
+            for group in self.groups:
+                self.view.out.text(group.message.splitlines()[0], prefix=f"  [{self.view.numbers[group.id]}] ")
+
+        label = ("Group numbers in execution order [B to return]: " if kind == "order"
+                 else "Group number [B to return]: ")
+        answer = self.ask(render, label)
+        if answer in (["b"], ["q"]):
+            self.stack.pop()
+        elif kind == "order":
+            if self.order(answer):
+                self.stack.pop()
+        elif indices(answer, len(self.groups)) is None:
+            self.notice = "Enter a displayed group number."
+        else:
+            self.stack.pop()
+            self.inspect_selection(action, answer)
+
+    def warnings(self):
+        def render():
+            self.view.out.heading("Warning review")
+            self.view.summary(self.decisions())
+            for group in self.groups:
+                if group.warnings:
+                    self.view.detail(group, warnings_only=True)
+
+        answer = self.ask(render, "Group number to review, or Enter to return: ")
+        if answer in (["b"], ["q"]):
+            self.stack.pop()
+            return
+        picked = indices(answer, len(self.groups))
+        if picked is not None and len(picked) == 1 and self.groups[picked[0]].warnings:
+            self.stack.append(("group-warnings", self.groups[picked[0]]))
+        else:
+            self.notice = "Enter a displayed group number with warnings."
+
+    def group(self, kind, group):
+        if kind == "hunks":
+            def render():
+                self.view.hunks(group)
+                self.view.out.actions((("B", "Return to group details"),))
+            if self.ask(render, "Selection [B]: ") in (["b"], ["q"]):
+                self.stack.pop()
+            else:
+                self.notice = "Choose B to return to the group."
+            return
+
+        individual = kind == "individual-group"
+        back = {"warnings": "warning review", "group": "group details", "individual-group": "group details"}.get(self.stack[-2][0], "plan")
+        can_approve = group.review and not group.blocked and group.id not in self.approved and group.id not in self.skipped
+        actions = [("D", "View complete diff"), ("F", "View file and hunk details")]
+        if group.warnings and kind != "group-warnings":
+            actions.append(("W", "Review warnings"))
+        actions.append(("E", "Edit commit message"))
+        if individual:
+            actions.append(("Y", "Approve group"))
+        elif can_approve:
+            actions.append(("A", "Approve this group for execution"))
+        actions.append(("U", "Restore group") if group.id in self.skipped else ("S", "Skip group"))
+        actions.append(("B", f"Return to {back}"))
+
+        def render():
+            self.view.detail(group, warnings_only=kind == "group-warnings")
+            if group.id in self.approved:
+                self.view.out.text("Group approved.", role="success")
+            if group.id in self.skipped:
+                self.view.out.text("Group marked to skip.")
+            self.view.out.actions(actions)
+
+        answer = self.ask(render, "Selection [S]: " if individual else "Selection [B]: ",
+                          "s" if individual else "b")
+        action = answer[0] if len(answer) == 1 else ""
+        if action in ("b", "q"):
+            self.stack.pop()
+            if individual:
+                self.stack.pop()
+        elif action == "d":
+            self.diff(group)
+        elif action == "f":
+            self.stack.append(("hunks", group))
+        elif action == "w" and group.warnings and kind != "group-warnings":
+            self.stack.append(("group-warnings", group))
+        elif action == "e":
+            self.edit(group)
+        elif action == "a" and can_approve and not individual:
+            if self.ask(lambda: self.view.detail(group, warnings_only=True),
+                        "Approve this review-required group? [y/N]: ", "n") == ["y"]:
+                self.approved.add(group.id)
+        elif action == "u" and group.id in self.skipped:
+            self.skipped.remove(group.id)
+        elif action == "s" or (action == "y" and individual):
+            if action == "s":
+                self.skipped.add(group.id)
+                self.approved.discard(group.id)
+            else:
+                self.approved.add(group.id)
+            if individual:
+                self.stack.pop()
+                self.next_individual()
+        else:
+            self.notice = "Choose one of the available actions."
+
+    def run(self):
+        while self.stack:
+            kind, payload = self.stack[-1]
+            if kind == "plan":
+                result = self.plan()
+                if result is not None:
+                    return result
+            elif kind in ("order", "pick"):
+                self.choose(kind, payload)
+            elif kind == "warnings":
+                self.warnings()
+            else:
+                self.group(kind, payload)
+
+
+def approve(repo, groups, view, maximum, *, style="screen", verbose=False):
+    with Screens(style) as screens:
+        return Review(repo, groups, view, maximum, screens, verbose).run()

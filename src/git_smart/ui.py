@@ -32,13 +32,37 @@ def ask(label, default=""):
         return "q"
 
 
+def external_pager(repo, value):
+    command = decode(repo.git("var", "GIT_PAGER", check=False)).strip()
+    if not command or command == "cat" or not sys.stdout.isatty():
+        return False
+    env = dict(os.environ)
+    env.setdefault("LESS", "R")
+    result = subprocess.run(["sh", "-c", command], cwd=repo.root,
+                            input=clean(value).encode(), env=env, check=False)
+    return result.returncode == 0
+
+
 def pager(repo, value):
-    value = clean(value)
+    if not external_pager(repo, value):
+        print(clean(value))
+
+
+def review_diff(screens, repo, value, title="Complete diff"):
+    # Check whether an external pager exists before suspending the application.
     command = decode(repo.git("var", "GIT_PAGER", check=False)).strip()
     if command and command != "cat" and sys.stdout.isatty():
-        subprocess.run(["sh", "-c", command], cwd=repo.root, input=value.encode(), check=False)
-    else:
-        print(value)
+        with screens.suspended():
+            if external_pager(repo, value):
+                return
+    def render(out):
+        out.heading(title)
+        out.blank()
+        out.raw(value or "No diff available.")
+        out.actions((("B", "Return"),))
+
+    while screens.ask(render, "Selection [B]: ", "b").lower() not in ("b", "q"):
+        pass
 
 
 def edit(repo, message):
@@ -115,6 +139,9 @@ class Display:
         if blank:
             self.blank()
         self.text(value, role="heading")
+
+    def raw(self, value):
+        print(clean(value), file=self.stream)
 
     def warning(self, severity, explanation, *, indent="", resolution=""):
         prefix = indent + WARNING_LABELS[severity] + ": "

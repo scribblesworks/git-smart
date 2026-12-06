@@ -143,9 +143,11 @@ class BatchUIIntegrationTest(test_git_smart.GitFixture):
             ("Approve this review-required group?", "y"),
             ("Selection [B]", "E"),
             ("Selection [B]", "B"),
+            ("Group number to review", ""),
             ("Selection [Q]", "S 2 3 1"),
             ("Selection [Q]", "3"),
             ("Selection [B]", "F"),
+            ("Selection [B]", "B"),
             ("Selection [B]", "B"),
             ("Selection [Q]", ""),
         ], code=130, args=("--personality", "classic"))

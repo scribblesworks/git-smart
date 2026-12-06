@@ -1,0 +1,200 @@
+import errno
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import sys
+import termios
+import time
+import unittest
+from pathlib import Path
+
+import test_git_smart
+from git_smart.screens import ENTER, LEAVE, REDRAW
+
+ESC = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class Session:
+    """Drive the application on a controlling PTY, including native less."""
+
+    def __init__(self, command, env, cwd, *, height=86, width=94):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            try:
+                os.chdir(cwd)
+                os.execvpe(os.fspath(command[0]), list(map(os.fspath, command)), env)
+            finally:
+                os._exit(127)
+        self.output = bytearray()
+        self.offset = 0
+        self.resize(height, width)
+
+    def resize(self, height, width):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+
+    def send(self, value, *, newline=True):
+        os.write(self.fd, value.encode() + (b"\n" if newline else b""))
+
+    def read(self, marker=None, timeout=6):
+        match = marker.encode() if marker else None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if match and (position := self.output.find(match, self.offset)) != -1:
+                frame = bytes(self.output[self.offset:position + len(match)]).decode(errors="replace")
+                self.offset = position + len(match)
+                return frame
+            if not select.select([self.fd], [], [], 0.15)[0]:
+                continue
+            try:
+                self.output.extend(os.read(self.fd, 65536))
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+        if match:
+            raise AssertionError(f"Missing terminal marker {marker!r}: {self.output.decode(errors='replace')}")
+
+    def close(self):
+        status = os.waitpid(self.pid, os.WNOHANG)
+        if not status[0]:
+            os.kill(self.pid, signal.SIGKILL)
+            status = os.waitpid(self.pid, 0)
+        os.close(self.fd)
+        return os.waitstatus_to_exitcode(status[1])
+
+
+def viewport(frame):
+    """Read the text on the active buffer after the most recent redraw."""
+    return ESC.sub("", frame.split(REDRAW)[-1]).replace("\r", "")
+
+
+class ScreenTest(test_git_smart.GitFixture):
+    def start(self, *args, height=86, width=94, term="xterm-256color", extra=None):
+        command = [test_git_smart.ROOT / "bin/git-smart-batch", *args]
+        session = Session(command, {**self.env, "TERM": term, "GIT_PAGER": "cat", **(extra or {})},
+                          self.work, height=height, width=width)
+        self.addCleanup(session.close)
+        return session
+
+    def setup_changes(self):
+        for name in ("a", "b", "c"):
+            self.write(name, f"content for {name}\n")
+        self.mode.write_text("behavioral")
+
+    def test_descent_native_pager_editor_and_complete_restoration(self):
+        self.setup_changes()
+        editor = self.temp / "editor"
+        editor.write_text("#!/bin/sh\nprintf 'fix: edited in the fixture\\n' > \"$1\"\n")
+        editor.chmod(0o755)
+        shell_pager = "less"
+        session = self.start(extra={"GIT_PAGER": shell_pager, "GIT_EDITOR": str(editor)})
+        initial = session.read("Selection [Q]:")
+        self.assertIn(ENTER, initial)
+        self.assertEqual(viewport(initial).count("Proposed commit plan"), 1)
+        session.send("2")
+        group = session.read("Selection [B]:")
+        self.assertIn("Group [2]", viewport(group))
+        self.assertNotIn("Proposed commit plan", viewport(group))
+        session.send("D")
+        pager = session.read("(END)")
+        self.assertIn(LEAVE, pager)
+        self.assertIn("content for b", pager)
+        session.send("q", newline=False)
+        restored = session.read("Selection [B]:")
+        self.assertIn("Group [2]", viewport(restored))
+        session.send("F")
+        self.assertIn("File and hunk details", viewport(session.read("Selection [B]:")))
+        session.send("B")
+        self.assertIn("Group [2]", viewport(session.read("Selection [B]:")))
+        session.send("E")
+        self.assertIn("fix: edited in the fixture", viewport(session.read("Selection [B]:")))
+        session.send("A")
+        session.read("Approve this review-required group?")
+        session.send("y")
+        self.assertIn("Group approved.", viewport(session.read("Selection [B]:")))
+        session.send("B")
+        plan = viewport(session.read("Selection [Q]:"))
+        self.assertIn("Proposed commit plan", plan)
+        self.assertIn("fix: edited in the fixture", plan)
+        self.assertIn("Approved for execution", plan)
+        self.assertIn("Execute eligible commits (3)", plan)
+        session.send("q")
+        final = session.read("No changes were staged or committed")
+        self.assertIn(LEAVE, final)
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+        self.assertFalse(self.git("ls-files"))
+
+    def test_paging_resize_fallback_and_interrupt(self):
+        self.setup_changes()
+        session = self.start(height=12, width=55)
+        first = session.read("Selection [Q]:")
+        self.assertIn("Page 1/", viewport(first))
+        session.send("+")
+        second = session.read("Selection [Q]:")
+        self.assertIn("Page 2/", viewport(second))
+        session.resize(90, 72)
+        resized = viewport(session.read("Selection [Q]:"))
+        self.assertIn("Proposed commit plan", resized)
+        self.assertIn("Plan summary", resized)
+        os.kill(session.pid, signal.SIGINT)
+        interrupted = session.read("Cancelled.")
+        self.assertIn(LEAVE, interrupted)
+        for args, term in ((("--navigation-style", "append"), "xterm"), ((), "dumb")):
+            fallback = self.start(*args, term=term)
+            shown = fallback.read("Selection [Q]:")
+            self.assertNotIn(ENTER, shown)
+            self.assertIn("Proposed commit plan", shown)
+            fallback.send("q")
+            fallback.read("Batch cancelled.")
+
+    def test_cat_diff_and_warning_back_restore_immediate_parent(self):
+        self.setup_changes()
+        session = self.start()
+        session.read("Selection [Q]:")
+        session.send("W")
+        self.assertIn("Warning review", viewport(session.read("Group number to review")))
+        session.send("2")
+        session.read("Selection [B]:")
+        session.send("D")
+        diff = viewport(session.read("Selection [B]:"))
+        self.assertIn("Complete diff for group [2]", diff)
+        self.assertIn("content for b", diff)
+        session.send("B")
+        self.assertIn("Group [2]", viewport(session.read("Selection [B]:")))
+        session.send("B")
+        self.assertIn("Warning review", viewport(session.read("Group number to review")))
+        session.send("")
+        self.assertIn("Proposed commit plan", viewport(session.read("Selection [Q]:")))
+        session.send("")
+        session.read("Batch cancelled.")
+
+    def test_fixture_capture(self):
+        command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]
+        env = {**self.env, "TERM": "xterm-256color", "GIT_PAGER": "cat"}
+        session = Session(command, env, self.temp)
+        self.addCleanup(session.close)
+        captures = [("Initial plan", viewport(session.read("Selection [Q]:")))]
+        transitions = (
+            ("8", "Selection [B]:", "Group details"),
+            ("w", "Selection [B]:", "Warning details"),
+            ("b", "Selection [B]:", "Returned to group"),
+            ("d", "Selection [B]:", "Complete diff"),
+            ("b", "Selection [B]:", "Returned after diff"),
+            ("a", "Approve this review-required group?", "Approval prompt"),
+            ("y", "Selection [B]:", "Approved group"),
+            ("b", "Selection [Q]:", "Restored plan"),
+            ("q", "No changes were staged or committed by Git Smart.", "Normal buffer"),
+        )
+        for key, prompt, label in transitions:
+            session.send(key)
+            captures.append((label, viewport(session.read(prompt))))
+        self.assertIn("8 logical change groups", captures[-2][1])
+        self.assertIn("Execute eligible commits (8)", captures[-2][1])
+        self.assertIn(LEAVE.encode(), session.output)
+        if self.show_demo:
+            for label, text in captures:
+                print(f"\n=== {label} ===\n{text}")

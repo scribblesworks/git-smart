@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from .git import SmartError
+from . import effort
 from .personality import MODES, SOURCES
 from .warning_policy import DEFAULTS, LEVELS
 
@@ -68,6 +69,8 @@ SETTINGS = {
     "ui.spinner": boolean(True, "Activity spinner", "GIT_SMART_SPINNER", "spinner"),
     "ui.terminal_title": boolean(True, "Terminal title animation", "GIT_SMART_TERMINAL_TITLE", "title"),
     "ui.show_elapsed_time": boolean(True, "Elapsed time", "GIT_SMART_SHOW_ELAPSED_TIME", "elapsed-time"),
+    "ui.navigation_style": Setting(str, "screen", "Interactive navigation", ("screen", "append"),
+                                   flag="navigation-style"),
     "ui.file_list_limit": Setting(int, 6, "Plan file list limit", bounds=(1, 100), flag="file-list-limit"),
     "general.backend": Setting(str, "codex", "Default backend", BACKENDS, env="GIT_SMART_BACKEND",
                                flag="backend", authorization="Changes where repository context may be sent."),
@@ -99,6 +102,19 @@ for category, default in DEFAULTS.items():
         str, default, category.replace("_", " ").capitalize() + " severity", LEVELS,
     )
 
+for operation, key in effort.KEYS.items():
+    SETTINGS[key] = Setting(str, effort.DEFAULTS[operation],
+                            operation.replace("batch", "batch planning").capitalize() + " reasoning effort",
+                            effort.VALUES)
+SETTINGS["smart_commit.regenerate_reasoning_effort"] = Setting(
+    str, "low", "Commit regeneration reasoning effort", effort.VALUES,
+)
+for name in BACKENDS:
+    SETTINGS[f"backends.{name}.reasoning_effort"] = Setting(
+        str, "medium" if name == "codex" else "auto", "Backend reasoning effort", effort.VALUES,
+    )
+SETTINGS["backends.openai_compatible.reasoning_profiles"] = Setting(list, [], "Model reasoning profiles")
+
 for section in ("smart", "smart_add", "smart_commit"):
     SETTINGS[f"{section}.backend"] = Setting(
         str, None, "Command backend", BACKENDS, env="GIT_SMART_BACKEND", flag="backend",
@@ -128,6 +144,8 @@ def get_value(config, key):
 
 def validate_setting(key, value):
     value = SETTINGS[key].validate(value)
+    if key == "backends.openai_compatible.reasoning_profiles":
+        effort.profiles(value)
     if key == "backends.openai_compatible.base_url":
         try:
             url = urlsplit(value)

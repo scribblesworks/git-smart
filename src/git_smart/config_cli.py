@@ -5,16 +5,20 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 from . import config_file, ui
-from .config import config_path, effective, parse_config
+from .backends import backend
+from .config import config_path, effective, parse_config, settings
 from .git import SmartError
+from .screens import Screens
 from .safety import contains_secret
 from .settings_registry import SETTINGS, persistent, validate_setting
 
 MENU = {
     "appearance": ("ui.",),
-    "backend": ("general.", "backends.", "smart.backend", "smart.model", "smart_add.", "smart_commit."),
+    "backend": ("general.", "backends.", "smart.backend", "smart.model", "smart_add.", "smart_commit.", "smart.reasoning_effort",
+                "smart.repair_reasoning_effort", "smart.regenerate_reasoning_effort"),
     "automatic execution": ("smart.mode", "smart.max_commits", "smart.plan_repair_attempts"),
     "publication": ("smart.push.",),
     "warning policy": ("smart.warnings.",),
@@ -137,41 +141,85 @@ def edit(path, approved):
     print("Configuration saved.")
 
 
+def reasoning_choices(config, key):
+    if not key.endswith("reasoning_effort"):
+        return SETTINGS[key].choices
+    section = key.split(".")[0]
+    operation = {"smart_add": "add", "smart_commit": "commit"}.get(section, "batch")
+    cli = SimpleNamespace(backend=key.split(".")[1] if section == "backends" else None, model=None)
+    name, options, _, _ = settings(operation, cli, config)
+    if section == "backends":
+        options["model"] = persistent(config, f"backends.{name}.model")[0]
+    capability = backend(name, options).reasoning("auto")
+    choices = SETTINGS[key].choices
+    if capability.supported is not None:
+        return tuple(value for value in choices if value in (*capability.supported, "auto", "inherit"))
+    return choices
+
+
 def menu(path):
     section = "appearance"
-    while True:
-        config = config_file.validate(config_file.load(path)[0])
-        ui.Display().heading("Configuration", blank=True)
-        print(section.title())
-        keys = [key for key in SETTINGS if any(key.startswith(prefix) for prefix in MENU[section])]
-        for number, key in enumerate(keys, 1):
-            setting = SETTINGS[key]
-            item = inspection(config, key)
-            print(f"[{number}] {setting.label} = {formatted(item['persistent_value'])}"
-                  + (f" ({item['source']} overrides)" if item["source"] != item["persistent_source"] else ""))
-        ui.Display().actions((("U", "Appearance"), ("B", "Backend"), ("A", "Automatic execution"),
-                              ("P", "Publication"), ("W", "Warning policy"), ("E", "Edit file"), ("Q", "Exit")))
-        choice = ui.ask("Selection [Q]: ", "q").lower()
-        if choice == "q":
-            return
-        if choice in MENU_KEYS:
-            section = MENU_KEYS[choice]
-            continue
-        try:
-            if choice == "e":
-                edit(path, False)
-            elif choice.isascii() and choice.isdecimal() and len(choice) < 4 and 1 <= int(choice) <= len(keys):
-                key = keys[int(choice) - 1]
-                setting = SETTINGS[key]
-                if setting.kind is bool:
-                    change(path, key, "toggle")
+    initial = config_file.validate(config_file.load(path)[0])
+    with Screens(effective(initial, "ui.navigation_style")[0]) as screens:
+        notice = ""
+        while True:
+            config = config_file.validate(config_file.load(path)[0])
+            keys = [key for key in SETTINGS if any(key.startswith(prefix) for prefix in MENU[section])]
+
+            def render(out):
+                out.heading("Configuration")
+                out.heading(section.title(), blank=True)
+                for number, key in enumerate(keys, 1):
+                    setting = SETTINGS[key]
+                    item = inspection(config, key)
+                    override = f" ({item['source']} overrides)" if item["source"] != item["persistent_source"] else ""
+                    out.text(f"{setting.label} = {formatted(item['persistent_value'])}{override}",
+                             prefix=f"[{number}] ")
+                out.actions((("U", "Appearance"), ("B", "Backend"), ("A", "Automatic execution"),
+                             ("P", "Publication"), ("W", "Warning policy"), ("E", "Edit file"),
+                             ("Q", "Exit")))
+                if notice:
+                    out.text(notice)
+
+            choice = screens.ask(render, "Selection [Q]: ", "q").lower()
+            notice = ""
+            if choice == "q":
+                return
+            if choice in MENU_KEYS:
+                section = MENU_KEYS[choice]
+                continue
+            try:
+                if choice == "e":
+                    with screens.suspended():
+                        edit(path, False)
+                elif choice.isascii() and choice.isdecimal() and len(choice) < 4 and 1 <= int(choice) <= len(keys):
+                    key = keys[int(choice) - 1]
+                    setting = SETTINGS[key]
+                    if setting.kind is bool:
+                        with screens.suspended():
+                            change(path, key, "toggle")
+                    else:
+                        choices = reasoning_choices(config, key)
+                        reasoning = key.endswith("reasoning_effort")
+                        def setting_view(out):
+                            out.heading(setting.label)
+                            out.text(f"Current saved value: {formatted(inspection(config, key)['persistent_value'])}")
+                            if reasoning:
+                                for number, option in enumerate(choices, 1):
+                                    out.text(option, prefix=f"[{number}] ")
+                                out.text("Higher effort can increase latency and token usage. Model support can vary.")
+                            elif choices:
+                                out.text("Choices: " + ", ".join(choices))
+                        value = screens.ask(setting_view, "New value [leave blank to cancel]: ", "")
+                        if reasoning and len(value) < 3 and value.isdecimal() and 1 <= int(value) <= len(choices):
+                            value = choices[int(value) - 1]
+                        if value and value.lower() != "q":
+                            with screens.suspended():
+                                change(path, key, "set", value)
                 else:
-                    hint = " (" + ", ".join(setting.choices) + ")" if setting.choices else ""
-                    value = ui.ask(f"New {setting.label.lower()}{hint} [leave blank to cancel]: ")
-                    if value and value != "q":
-                        change(path, key, "set", value)
-        except SmartError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+                    notice = "Choose a setting number or an available action."
+            except SmartError as exc:
+                notice = str(exc)
 
 
 MENU_KEYS = dict(u="appearance", b="backend", a="automatic execution", p="publication", w="warning policy")

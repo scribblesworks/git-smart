@@ -94,6 +94,20 @@ class ActivityTerminalTest(test_git_smart.GitFixture):
             rows = re.sub(r"\x1b\]2;[^\x1b]*\x1b\\|\x1b\[[0-9;]+t", "", output)
             print(rows.replace("\x1b[2K", "\n"))
 
+    def test_effort_in_inline_activity_and_title(self):
+        self.prepare("effort-demo")
+        output = self.terminal("batch", [], args=("--dry-run", "--effort", "low"))
+        self.assertIn("Effort: low (requested)", output)
+        self.assertIn("git-smart | Preparing commit plan | low (requested) | 00:01", output)
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+        if self.show_demo:
+            title = re.search(r"\x1b\]2;([^\x1b]*00:01)\x1b\\", output)
+            print("Captured reasoning title:", title[1])
+            frames = [line for line in output.split(CLEAR.replace("\r", ""))
+                      if "Effort: low (requested)" in line]
+            last = re.sub(r"\x1b.*", "", frames[-1].splitlines()[0])
+            print(last)
+
     def test_config_overrides_and_title_only_output(self):
         self.prepare()
         config = self.home / ".config/git-smart/config.toml"

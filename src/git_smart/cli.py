@@ -4,20 +4,22 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections import Counter
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
-from . import batch, batch_cli, commit, config_cli, planning, staging, ui
+from . import batch, batch_cli, commit, config_cli, effort, planning, staging, ui
 from .backends import backend
 from .activity import Activity
-from .config import batch_settings, read_config, settings, ui_settings, warning_settings
+from .config import batch_settings, read_config, reasoning, settings, ui_settings, warning_settings
 from .git import Repo, SmartError, decode
 from .models import SchemaError, validate
 from .personality import MODES, Personality
 from .settings_registry import SETTINGS
-from .safety import check_context
+from .safety import check_context, safe_path
+from .screens import Screens
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,6 +38,11 @@ def parser(action):
                              help="execute the recommended action if there are no warnings")
     options.add_argument("--backend", choices=["codex", "openai_compatible"])
     options.add_argument("--model")
+    options.add_argument("--effort", choices=effort.VALUES, help="reasoning preference for the initial request")
+    if action == "batch":
+        options.add_argument("--repair-effort", choices=effort.VALUES, help="reasoning preference for plan corrections")
+    if action in ("batch", "commit"):
+        options.add_argument("--regenerate-effort", choices=effort.VALUES, help="reasoning preference for regenerated messages")
     presentation = options.add_mutually_exclusive_group()
     presentation.add_argument("--personality", choices=MODES, help="set the terminal personality")
     presentation.add_argument("-q", "--quiet", action="store_const", const="silent",
@@ -65,7 +72,8 @@ def parser(action):
 
 
 def analyze(action, args, config, context, paths, interactive, guidance="", *,
-            staged_paths=None, repair=False, repair_progress=""):
+            staged_paths=None, repair=False, repair_progress="", regenerating=False,
+            batch_regeneration=False):
     name, options, limit, exclusions = config
     schema = json.loads((ROOT / "schemas" / f"smart-{action}.json").read_text())
     prompt = f"smart-{action}-repair.md" if repair else f"smart-{action}.md"
@@ -88,7 +96,14 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
               file=sys.stderr)
     if args.debug:
         print(f"Configured context limit: {limit} bytes.", file=sys.stderr)
-    provider = backend(name, options)
+    operation = "repair" if repair else "regenerate" if regenerating else action
+    requested, explicit = reasoning(args.user_config, name, operation, args,
+                                    batch_regeneration=batch_regeneration)
+    provider = backend(name, {**options, "resolved_effort": requested})
+    control = provider.reasoning(requested)
+    if explicit and control.status in ("unknown", "unsupported"):
+        print(f"Warning: {name} cannot establish support for requested effort {requested}. "
+              "Reasoning is unmanaged for this request.", file=sys.stderr, flush=True)
     response_schema = schema
     if action == "batch":
         valid_ids = context.get("valid_units", [])
@@ -101,12 +116,30 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
                      "batch": "Preparing commit plan"}[action]
             if repair:
                 label = f"Repairing plan ({repair_progress})"
-            details = f"Backend: {name} / timeout: {provider.timeout:g}s"
-            with args.activity.run(label, detail=details) as update:
-                raw = provider.analyze(
-                    instruction + "\n\n" + payload, response_schema,
-                    on_retry=lambda attempt, total: update(f"{details} / retry {attempt}/{total}"),
-                )
+            details = f"Backend: {name}"
+            if control.description:
+                details += " / " + control.description
+            details += f" / timeout: {provider.timeout:g}s"
+            start = time.monotonic()
+            try:
+                with args.activity.run(label, detail=details,
+                                       title_detail=control.requested + " (requested)" if control.parameter else "") as update:
+                    raw = provider.analyze(
+                        instruction + "\n\n" + payload, response_schema,
+                        on_retry=lambda attempt, total: update(f"{details} / retry {attempt}/{total}"),
+                    )
+            finally:
+                usage = {
+                    "operation": operation, "backend": name, "requested_effort": control.requested,
+                    "reasoning_status": control.status, "elapsed_seconds": round(time.monotonic() - start, 3),
+                    **provider.metrics,
+                }
+                if control.parameter:
+                    usage["parameter"] = control.parameter
+                    usage["parameter_value"] = control.value
+                args.ai_usage.append(usage)
+                if args.verbose or args.debug or getattr(args, "diagnostics", False):
+                    print("AI usage: " + json.dumps(usage), file=sys.stderr, flush=True)
             result = args.presentation.separate(raw)
             with args.activity.run("Validating response"):
                 validate(result, schema)
@@ -123,15 +156,15 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
 
 def report(args, data, human):
     if args.json:
-        print(json.dumps(data, ensure_ascii=True))
+        print(json.dumps({**data, "ai_usage": args.ai_usage}, ensure_ascii=True))
     else:
         print(human)
 
 
-def show_groups(plan, groups, recommended, seeds, show_all):
+def show_groups(plan, groups, recommended, seeds, show_all, out=None):
     totals = Counter(unit.path for unit in plan.units)
     by_path = {unit.path: unit for unit in plan.units}
-    out = ui.Display()
+    out = out or ui.Display()
     out.heading("Proposed staging groups", blank=True)
     out.text(ui.count_label(len(groups), "logical change group"))
     if plan.staged_paths:
@@ -166,24 +199,31 @@ def show_groups(plan, groups, recommended, seeds, show_all):
     out.blank()
 
 
-def pick_units(repo, plan, ids):
+def pick_units(repo, plan, ids, screens):
     chosen = set(ids)
     while True:
-        for index, unit in enumerate(plan.units, 1):
-            mark = "x" if unit.id in chosen else " "
-            print(f"[{mark}] {index}. {unit.path!r} ({unit.kind})")
-        answer = ui.ask("Number toggles  [D number] Review  [Enter] Done  [Q] Cancel: ")
+        def render(out):
+            out.heading("Select hunks")
+            for index, unit in enumerate(plan.units, 1):
+                mark = "x" if unit.id in chosen else " "
+                out.text(f"{ui.filename(unit.path)} ({unit.kind})", prefix=f"[{mark}] {index}. ")
+            out.text("Enter a number to toggle it or D followed by a number to inspect it.")
+        answer = screens.ask(render, "Selection [Enter to apply, Q to cancel]: ", "")
         if answer.lower() == "q":
             return None
         if not answer:
             return chosen
         parts = answer.split()
-        if len(parts) == 2 and parts[0].lower() == "d" and parts[1].isdigit():
-            index = int(parts[1])
-            if 1 <= index <= len(plan.units):
-                ui.pager(repo, decode(plan.units[index - 1].preview))
-        elif answer.isdigit() and 1 <= int(answer) <= len(plan.units):
-            chosen.symmetric_difference_update({plan.units[int(answer) - 1].id})
+        try:
+            index = int(parts[-1]) if len(parts[-1]) < 6 else 0
+        except ValueError:
+            continue
+        if not 1 <= index <= len(plan.units):
+            continue
+        if len(parts) == 2 and parts[0].lower() == "d":
+            ui.review_diff(screens, repo, safe_path(decode(plan.units[index - 1].preview)), "Hunk diff")
+        elif len(parts) == 1:
+            chosen.symmetric_difference_update({plan.units[index - 1].id})
 
 
 def local_paths(repo, values):
@@ -219,7 +259,7 @@ def smart_add(repo, args, config, interactive):
         ambiguous = set(result["ambiguous"])
         if ambiguous:
             warnings.append("Some units may contain adjacent, inseparable changes. Review whole units or use git add -p manually.")
-        if not args.json:
+        if not args.json and not interactive:
             if not (args.presentation.silent and args.yes and not args.dry_run):
                 show_groups(plan, groups, recommended, seeds, args.all)
             for warning in warnings:
@@ -231,7 +271,7 @@ def smart_add(repo, args, config, interactive):
                 "units": [{"id": u.id, "path": u.path, "kind": u.kind} for u in plan.units]}
         if args.dry_run or not (interactive or args.yes):
             if args.json:
-                print(json.dumps(data))
+                print(json.dumps({**data, "ai_usage": args.ai_usage}))
             return 0
         group = groups.get(recommended)
         chosen = set(group["units"]) if group else set()
@@ -239,41 +279,48 @@ def smart_add(repo, args, config, interactive):
             if not group or warnings or group["depends_on"]:
                 raise SmartError("Automatic staging requires a recommendation without warnings or dependencies.")
         else:
-            while True:
-                ui.Display().actions((("D", "Inspect diff"), ("H", "Select hunks"),
-                                      ("R", "Reanalyze changes"), ("Q", "Cancel")))
-                print("Enter a group number to stage it after confirmation.")
-                answer = ui.ask("Selection [Q]: ", "q").lower()
-                if answer in ("r", "q"):
-                    break
-                if answer == "d":
-                    patch = staging.selected_patch(unit for unit in plan.units if unit.id in chosen)
-                    additions = [f"{unit.path!r}\n{decode(unit.preview)}" for unit in plan.units
-                                 if unit.id in chosen and unit.kind == "new"]
-                    ui.pager(repo, "\n".join([decode(patch), *additions]))
-                    continue
-                if answer.isdigit() and 1 <= int(answer) <= len(groups):
-                    group = list(groups.values())[int(answer) - 1]
-                    chosen = set(group["units"])
-                elif answer not in ("", "h", "y"):
-                    continue
-                if answer == "h" or args.interactive:
-                    refined = pick_units(repo, plan, chosen)
-                    if refined is None:
+            with Screens(args.navigation_style) as screens:
+                while True:
+                    def render(out):
+                        show_groups(plan, groups, recommended, seeds, args.all, out)
+                        for warning in warnings:
+                            out.warning("REVIEW_REQUIRED", warning)
+                        out.actions((("D", "Inspect diff"), ("H", "Select hunks"),
+                                     ("R", "Reanalyze changes"), ("Q", "Cancel")))
+                        out.text("Enter a group number to stage it after confirmation.")
+                    answer = screens.ask(render, "Selection [Q]: ", "q").lower()
+                    if answer in ("r", "q"):
+                        break
+                    if answer == "d":
+                        patch = staging.selected_patch(unit for unit in plan.units if unit.id in chosen)
+                        additions = [f"{ui.filename(unit.path)}\n{decode(unit.preview)}" for unit in plan.units
+                                     if unit.id in chosen and unit.kind == "new"]
+                        ui.review_diff(screens, repo, safe_path("\n".join([decode(patch), *additions])))
                         continue
-                    chosen = refined
-                if not chosen:
-                    continue
-                if group and group["depends_on"]:
-                    ui.Display().warning("REVIEW_REQUIRED", "The selected group has prerequisites.")
-                if chosen & ambiguous:
-                    ui.Display().warning("REVIEW_REQUIRED", "The selection includes ambiguous whole units.")
-                ui.Display().heading("Selected units", blank=True)
-                for unit in plan.units:
-                    if unit.id in chosen:
-                        ui.Display().text(f"{ui.filename(unit.path)} ({unit.kind})", prefix="  ", role="file")
-                if ui.ask("Stage these units? [y/N]: ", "n").lower() == "y":
-                    break
+                    if answer.isdecimal() and len(answer) < 6 and 1 <= int(answer) <= len(groups):
+                        group = list(groups.values())[int(answer) - 1]
+                        chosen = set(group["units"])
+                    elif answer not in ("h", "y"):
+                        continue
+                    if answer == "h" or args.interactive:
+                        refined = pick_units(repo, plan, chosen, screens)
+                        if refined is None:
+                            continue
+                        chosen = refined
+                    if not chosen:
+                        continue
+
+                    def confirmation(out):
+                        out.heading("Selected units")
+                        for unit in plan.units:
+                            if unit.id in chosen:
+                                out.text(f"{ui.filename(unit.path)} ({unit.kind})", prefix="  ", role="file")
+                        if group and group["depends_on"]:
+                            out.warning("REVIEW_REQUIRED", "The selected group has prerequisites.")
+                        if chosen & ambiguous:
+                            out.warning("REVIEW_REQUIRED", "The selection includes ambiguous whole units.")
+                    if screens.ask(confirmation, "Stage these units? [y/N]: ", "n").lower() == "y":
+                        break
             if answer == "q":
                 args.presentation.remark("cancelled")
                 return 130
@@ -301,6 +348,7 @@ def show_commit_output(result, *, silent=False):
 
 def smart_commit(repo, args, config, interactive):
     guidance = ""
+    regenerating = False
     while True:
         with args.activity.run("Inspecting staged changes"):
             plan = commit.CommitPlan.capture(repo, args.amend)
@@ -309,49 +357,64 @@ def smart_commit(repo, args, config, interactive):
             args.presentation.remark("nothing")
             return 1
         response = analyze("commit", args, config, plan.context(repo), plan.paths,
-                           interactive, guidance)
+                           interactive, guidance, regenerating=regenerating)
         proposed = commit.message(response)
         warnings = [*response["warnings"], *response["concerns"]]
         if plan.published:
             warnings.append("A remote-tracking branch contains HEAD.")
         data = {"status": "analysis", "message": proposed, "analysis": response,
                 "warnings": warnings}
-        if not args.json:
-            if not (args.presentation.silent and args.yes and not args.dry_run):
-                out = ui.Display()
+        def render_message(out, show_message=True):
+            if show_message:
                 out.heading("Proposed commit message", blank=True)
-                for index, line in enumerate(proposed.splitlines()):
-                    out.text(line, role="subject" if not index else "")
+                out.raw(proposed)
             for warning in warnings:
-                ui.Display().warning("REVIEW_REQUIRED", warning)
+                out.warning("REVIEW_REQUIRED", warning)
+
+        if not args.json and not interactive:
+            render_message(ui.Display(), not (args.presentation.silent and args.yes and not args.dry_run))
         if not warnings:
             args.presentation.remark("analysis_complete")
         if args.dry_run or not (interactive or args.yes):
             if args.json:
-                print(json.dumps(data))
+                print(json.dumps({**data, "ai_usage": args.ai_usage}))
             return 0
         if args.yes and warnings:
             raise SmartError("Automatic commit is disabled when warnings are present.")
         if interactive:
-            while True:
-                commit_option = ("C", "Continue despite warnings") if warnings else ("Y", "Commit")
-                ui.Display().actions((commit_option, ("E", "Edit commit message"), ("R", "Regenerate message"),
-                                      ("D", "Inspect diff"), ("Q", "Cancel")))
-                answer = ui.ask("Selection [Q]: ", "q").lower()
-                if answer == "q":
-                    args.presentation.remark("cancelled")
-                    return 130
-                if answer == "r":
-                    guidance = ui.ask("Additional guidance (optional): ")
-                    break
-                if answer == "d":
-                    ui.pager(repo, decode(plan.diff))
-                if answer == "e":
-                    proposed = commit.validate_message(ui.edit(repo, proposed))
-                    print("\n" + proposed)
-                if answer == ("c" if warnings else "y"):
-                    break
+            with Screens(args.navigation_style) as screens:
+                notice = ""
+                while True:
+                    def render(out):
+                        render_message(out)
+                        if notice:
+                            out.text(notice)
+                        option = ("C", "Continue despite warnings") if warnings else ("Y", "Commit")
+                        out.actions((option, ("E", "Edit commit message"), ("R", "Regenerate message"),
+                                     ("D", "Inspect diff"), ("Q", "Cancel")))
+                    answer = screens.ask(render, "Selection [Q]: ", "q").lower()
+                    notice = ""
+                    if answer == "q":
+                        break
+                    if answer == "r":
+                        guidance = screens.ask(render_message, "Additional guidance (optional): ", "")
+                        break
+                    if answer == "d":
+                        ui.review_diff(screens, repo, safe_path(decode(plan.diff)))
+                    if answer == "e":
+                        try:
+                            with screens.suspended():
+                                proposed = commit.validate_message(ui.edit(repo, proposed))
+                        except SmartError as exc:
+                            notice = str(exc)
+                    if answer == ("c" if warnings else "y"):
+                        break
+            if answer == "q":
+                print("Commit cancelled.")
+                args.presentation.remark("cancelled")
+                return 130
             if answer == "r":
+                regenerating = True
                 continue
         output = None if args.json else partial(show_commit_output, silent=args.presentation.silent)
         head, actual = ui.active_commit(args.activity, "Committing", repo, plan, proposed, output=output)
@@ -376,13 +439,16 @@ def main(action):
     terminal = sys.stdin.isatty() and sys.stdout.isatty() and not args.json
     interactive = terminal and not (getattr(args, "yes", False) or args.dry_run)
     args.presentation = Personality()
+    args.ai_usage = []
     try:
         user_config = read_config()
+        args.user_config = user_config
         appearance = ui_settings(args, user_config)
         args.presentation = Personality(appearance["personality"], appearance["personality_source"],
                                         terminal=terminal, frequency=appearance["personality_frequency"],
                                         write=ui.remark)
         args.activity = Activity(appearance, enabled=terminal)
+        args.navigation_style = appearance["navigation_style"]
         config = settings(action, args, user_config)
         with args.activity.run("Inspecting repository"):
             repo = Repo()
@@ -414,7 +480,7 @@ def main(action):
             if isinstance(exc, planning.PlanFailure):
                 data["validation"] = [item.as_dict() for item in exc.issues]
                 data["repair_attempts"] = exc.attempts
-            print(json.dumps(data))
+            print(json.dumps({**data, "ai_usage": args.ai_usage}))
         print(f"Error: {error}", file=sys.stderr, flush=True)
         event = {"backend_errors": "backend_failure", "patch_validation": "patch_failure",
                  }.get(getattr(exc, "category", ""))

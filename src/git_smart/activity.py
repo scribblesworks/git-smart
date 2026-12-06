@@ -70,11 +70,12 @@ class Activity:
             return False
 
     @contextmanager
-    def run(self, label, *, detail=""):
+    def run(self, label, *, detail="", title_detail=""):
         if self.active or not (self.inline or self.title):
             yield lambda text: None
             return
         label = "".join(char for char in label if char.isprintable())
+        title_suffix = " | " + "".join(char for char in title_detail if char.isprintable()) if title_detail else ""
         stopped = threading.Event()
         start = self.clock()
         state = ["".join(char for char in detail if char.isprintable())]
@@ -94,7 +95,7 @@ class Activity:
                 elapsed = f" | {elapsed_label(self.clock() - start)}" if self.elapsed else ""
                 updates = ""
                 if rendered[1]:
-                    updates += f"\x1b]2;{frame} git-smart | {label}{elapsed}\x1b\\"
+                    updates += f"\x1b]2;{frame} git-smart | {label}{title_suffix}{elapsed}\x1b\\"
                 if self.inline:
                     updates += self.line(frame, label, state[0], elapsed)
                     rendered[0] = True

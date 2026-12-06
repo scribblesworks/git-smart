@@ -216,7 +216,7 @@ fi''')
         start = self.remote_head(remote)
         self.edits()
         for answer in ("l", "p"):
-            output = self.terminal("batch", [("Selection [Q]", "a"), ("[L] Leave local", answer)],
+            output = self.terminal("batch", [("Selection [Q]", "a"), ("Selection [L]", answer)],
                                    args=("--push",))
             if answer == "l":
                 self.assertIn("left_local", output)

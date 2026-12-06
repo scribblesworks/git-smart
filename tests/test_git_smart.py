@@ -1,8 +1,11 @@
+import fcntl
 import json
 import os
 import pty
 import select
+import struct
 import subprocess
+import termios
 import sys
 import tempfile
 import time
@@ -30,13 +33,13 @@ if os.getenv("TEST_CAPTURE"):
     path = Path(os.environ["TEST_CAPTURE"])
     path.write_text(json.dumps(context))
     schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
-    path.with_suffix(".request").write_text(json.dumps({"prompt": prompt, "schema": schema}))
+    path.with_suffix(".request").write_text(json.dumps({"prompt": prompt, "schema": schema, "args": args}))
     with path.with_suffix(".calls").open("a") as calls:
         calls.write("call\n")
 mode = os.environ.get("TEST_MODE")
-if mode in ("slow", "slow-fail"):
+if mode in ("slow", "slow-fail", "effort-demo"):
     import time
-    time.sleep(0.55)
+    time.sleep(1.2 if mode == "effort-demo" else 0.55)
 if mode in ("fail", "slow-fail"):
     sys.exit(1)
 if mode == "invalid":
@@ -153,6 +156,9 @@ if mode == "personality-valid":
     result["personality"] = dict(event="analysis_complete", message="The Chief is studying the briefing in triplicate.")
 elif mode == "personality-invalid":
     result["personality"] = dict(event="analysis_complete", message="ESCAPE\x1b[31m\nNEWLINE")
+if "--json" in args and mode == "fixture-usage":
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 31, "output_tokens": 12,
+                                                         "cached_input_tokens": 9}}))
 Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(result))
 '''
 
@@ -219,6 +225,7 @@ class GitFixture(unittest.TestCase):
 
     def terminal(self, action, steps, code=0, args=()):
         master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 100, 0, 0))
         process = subprocess.Popen([ROOT / "bin" / f"git-smart-{action}", *args], cwd=self.work,
                                    env=self.env, stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)

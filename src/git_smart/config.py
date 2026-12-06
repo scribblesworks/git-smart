@@ -4,6 +4,7 @@ import os
 import tomllib
 from pathlib import Path
 
+from . import effort
 from .git import SmartError
 from .settings_registry import SETTINGS, persistent, validate_setting
 
@@ -74,3 +75,28 @@ def batch_settings(config):
 def warning_settings(config):
     return {key.removeprefix("smart.warnings."): persistent(config, key)[0]
             for key in SETTINGS if key.startswith("smart.warnings.")}
+
+
+def reasoning(config, backend, operation, args, *, batch_regeneration=False):
+    """Resolve a preference without consulting the selected provider."""
+    key = effort.KEYS[operation]
+    if operation == "regenerate" and not batch_regeneration:
+        key = "smart_commit.regenerate_reasoning_effort"
+    flags = {"repair": "repair_effort", "regenerate": "regenerate_effort"}
+    override = getattr(args, flags.get(operation, "effort"), None)
+    specific = f"GIT_SMART_{operation.upper()}_EFFORT"
+    env = os.getenv(specific) or os.getenv("GIT_SMART_REASONING_EFFORT")
+    if env and override is None:
+        validate_setting(key, env)
+    saved, source = persistent(config, key)
+    backend_key = f"backends.{backend}.reasoning_effort"
+    default, backend_source = persistent(config, backend_key)
+    value = override or env or (saved if source == "user configuration" else None)
+    explicit = value is not None and value not in ("inherit", "auto")
+    if value == "inherit":
+        return (SETTINGS[backend_key].default if default == "inherit" else default), False
+    if value is not None:
+        return value, explicit
+    if backend_source == "user configuration":
+        return (SETTINGS[backend_key].default if default == "inherit" else default), default not in ("auto", "inherit")
+    return effort.DEFAULTS[operation] if backend == "codex" else "auto", False

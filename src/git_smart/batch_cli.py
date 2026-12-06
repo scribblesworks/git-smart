@@ -8,6 +8,7 @@ from collections import Counter
 from . import batch, batch_view, commit, planning, publication, staging, ui
 from .git import SmartError, decode
 from .safety import safe_path
+from .screens import Screens
 
 
 def add_options(options):
@@ -48,19 +49,20 @@ def publication_preview(repo, args, remote, initial, preview):
         return result, None, b""
 
 
-def show_publication(info):
+def show_publication(info, out=None):
+    out = out or ui.Display()
     label = ui.clean(info.get("remote", "") + "/" + info.get("branch", ""))
-    print(f"Publication {info['status']}: {label}")
+    out.text(f"Publication {info['status']}: {label}")
     if info.get("basis"):
-        print("  Preview basis: " + info["basis"])
+        out.text("  Preview basis: " + info["basis"])
     if info.get("upstream_setup"):
-        print("  Upstream setup requested.")
+        out.text("  Upstream setup requested.")
     if info.get("reason"):
-        print("  " + ui.clean(info["reason"]))
+        out.text("  " + ui.clean(info["reason"]))
     for blocker in info.get("potential_blockers", []):
-        print("  " + ui.clean(blocker))
+        out.text("  " + ui.clean(blocker))
     for item in info.get("outgoing", info.get("existing_commits", [])):
-        print("  " + ui.clean(item))
+        out.text("  " + ui.clean(item))
 
 
 def finish_publication(repo, args, info, target, base, head, completed, auto, include, execute):
@@ -80,16 +82,19 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
         if auto and existing and not include:
             raise SmartError("Pre-existing commits would be published. Use --include-existing-commits to authorize them.")
         if not auto:
-            show_publication(info)
-            while True:
-                answer = ui.ask("[P] Push  [D] Review outgoing commits  [L] Leave local [L]: ", "l").lower()
-                if answer == "d":
-                    ui.pager(repo, "\n".join(outgoing))
-                elif answer == "p":
-                    break
-                elif answer in ("l", "q"):
-                    info.update(status="left_local")
-                    return 0
+            with Screens(args.navigation_style) as screens:
+                def render(out):
+                    show_publication(info, out)
+                    out.actions((("P", "Push"), ("D", "Review outgoing commits"), ("L", "Leave local")))
+                while True:
+                    answer = screens.ask(render, "Selection [L]: ", "l").lower()
+                    if answer == "d":
+                        ui.review_diff(screens, repo, "\n".join(outgoing), "Outgoing commits")
+                    elif answer == "p":
+                        break
+                    elif answer in ("l", "q"):
+                        info.update(status="left_local")
+                        return 0
         publication.publish(
             repo, target, base, head, args.set_upstream,
             validation_context=lambda: args.activity.run("Validating remote"),
@@ -288,7 +293,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             ))
         grouped_units = {unit.id: unit for unit in visible}
         data = {
-            "status": "analysis", "backend": config[0],
+            "status": "analysis", "backend": config[0], "ai_usage": args.ai_usage,
             "repair_attempts": repaired,
             "groups": [{**vars(group), "units": [catalog.ids[key] for key in group.units], "changes": [
                 {"unit": catalog.ids[key], "path": grouped_units[key].path, "kind": grouped_units[key].kind}
@@ -309,7 +314,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
         )
         data["eligibility"] = decisions
         data["withheld_reasons"] = {safe_path(path): reason for path, reason in findings.items()}
-        if not args.json:
+        if not args.json and not (execute and interactive and groups):
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
                 view.plan(decisions, verbose=args.verbose or args.debug)
             else:
@@ -322,7 +327,10 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             args.presentation.remark("analysis_complete")
         selected, approvals = groups, set()
         if execute and interactive and groups:
-            selected, approvals = batch_view.approve(repo, groups, view, maximum)
+            selected, approvals = batch_view.approve(
+                repo, groups, view, maximum, style=args.navigation_style,
+                verbose=args.verbose or args.debug,
+            )
             if selected == "r":
                 continue
             if selected == "q":
@@ -330,7 +338,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 if args.json:
                     print(json.dumps(data))
                 else:
-                    print("Batch cancelled.")
+                    print("Batch cancelled.\nNo changes were staged or committed by Git Smart.")
                 args.presentation.remark("cancelled")
                 return 130
         break
@@ -368,7 +376,8 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
 
     data["status"] = "complete"
     def regenerate(plan):
-        response = analyze("commit", args, config, plan.context(repo), plan.paths, interactive)
+        response = analyze("commit", args, config, plan.context(repo), plan.paths, interactive,
+                           regenerating=True, batch_regeneration=True)
         if response["warnings"] or response["concerns"]:
             raise SmartError("Regenerated message requires review. Review the staged diff with git sc.")
         return commit.message(response)

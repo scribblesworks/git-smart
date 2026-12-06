@@ -122,7 +122,7 @@ token = "fixture-private-value"
         ], args=("config",))
         self.assertIn("Configuration", output)
         self.assertIn("Activity spinner: enabled → disabled", output)
-        self.assertGreaterEqual(output.count("\nConfiguration\n"), 2)
+        self.assertGreaterEqual(output.count("Configuration\n"), 2)
         self.assertFalse(self.capture.exists())
         if self.show_demo:
             print(output)

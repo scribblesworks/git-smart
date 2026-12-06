@@ -1,0 +1,6 @@
+[project]
+name = "git-smart"
+version = "0.1.0"
+description = "AI-assisted Git staging and Conventional Commits"
+requires-python = ">=3.11"
+dependencies = []

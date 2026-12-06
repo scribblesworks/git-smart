@@ -127,7 +127,8 @@ def smart_add(repo, args, config, interactive):
     limit = config[2]
     seeds = []
     for path in args.paths:
-        seed = os.path.relpath(os.path.abspath(path), repo.root)
+        origin = repo.root / os.environ["GIT_PREFIX"] if "GIT_PREFIX" in os.environ else Path.cwd()
+        seed = os.path.relpath(origin / path, repo.root)
         if seed == ".." or seed.startswith("../"):
             raise SmartError("Starting paths must be inside the repository.")
         seeds.append(seed)

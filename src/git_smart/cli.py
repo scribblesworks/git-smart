@@ -464,7 +464,8 @@ def main(action):
         session_status = True
     options = parser(action)
     args = options.parse_args(["--resume", "--dry-run", "--no-push"] if session_status else None)
-    args.session_status = session_status
+    if action == "batch":
+        args.session_status = session_status
     if action == "add" and args.yes and (args.all or args.interactive):
         options.error("--yes cannot be combined with --all or --interactive")
     if action == "batch":

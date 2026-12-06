@@ -127,7 +127,8 @@ diff before writing.
 
 Use **Select fixes to approve** to list findings with patches. Use
 **Manage privacy exceptions** to find references that can be allowed for
-an exact occurrence.
+an exact occurrence. **Review warnings** keeps the finding numbers from
+the main screen. **Reanalyze repository** requests a fresh review.
 
 Git Smart uses the existing colored diff viewer and configured pager. It
 validates the original file content, rejects overlapping proposals or
@@ -169,6 +170,15 @@ filenames, personal home paths, contact addresses, internal domains, and
 private IPv4 endpoints. Hosts and contact addresses are contextual findings.
 Attribution is preserved. The scan can miss sensitive information, including
 values outside its profile and heuristics.
+
+Review omits recognizable placeholders and detector syntax from its
+findings. These matches still trigger the same rules for withholding
+files. With an AI backend enabled, Git Smart can send fixed labels for
+an ambiguous example or assertion as part of the normal review request.
+It keeps the matched value, surrounding source, and path local.
+AI cannot dismiss credential detections. Use `git sr --verbose` to
+see counts and reasons for omissions. With `--backend disabled`,
+classification uses local rules only.
 
 In a finding, **[X]** saves a repository exception and **[G]** saves a
 global exception for the same exact occurrence. Exception fingerprints

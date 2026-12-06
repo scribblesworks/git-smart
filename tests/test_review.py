@@ -3,6 +3,7 @@ import json
 import test_git_smart
 from git_smart import review, review_changes
 from git_smart.git import Repo, SmartError
+from test_screens import Session, viewport
 
 
 class ReviewTest(test_git_smart.GitFixture):
@@ -89,13 +90,91 @@ class ReviewTest(test_git_smart.GitFixture):
         self.seed({"note.txt": "fixture-workstation\n"})
         self.cli("batch", "config", "set", "review.privacy.hostnames", '["fixture-workstation"]', "--yes")
         output = self.terminal("review", [
-            ("Selection [Q]", "w"), ("Finding number [B]", "1"), ("Selection [B]", "x"),
+            ("Selection [Q]", "p"), ("Finding number [B]", "1"), ("Selection [B]", "x"),
             ("Save exception? [y/N]", "y"), ("Selection [B]", "x"),
             ("Remove exceptions? [y/N]", "y"), ("Selection [B]", "b"), ("Selection [Q]", "q"),
         ], code=130, args=("--privacy", "--backend", "disabled"))
         self.assertIn("Accepted exception", output)
         self.assertIn("Remove saved exceptions", output)
         self.assertEqual(len(self.result("--privacy", "--backend", "disabled")["findings"]), 1)
+        self.assertFalse(self.capture.exists())
+
+    def test_contextual_classification_batches_only_fixed_metadata_and_retains_credentials(self):
+        strong = "ghp_" + "FixtureTokenNotIssuedByGitHub12345"
+        weak = "OpaqueFixtureValue12345"
+        endpoint = "workstation.example-lan.internal"
+        self.seed({
+            "tests/auth.py": ('FAKE_API_KEY = "example-api-key"\n'
+                              'TEST_PASSWORD = "test-password"\n'
+                              'MOCK_TOKEN = "dummy-token"\n'
+                              f'LIVE_TOKEN = "{strong}"\n'),
+            "config.ini": f"# Example: mock login\npassword = {weak}\n",
+            "notes.md": f"Example: private endpoint for an integration sample\n{endpoint}\n",
+            "README.md": "Contact user@example.org. Local default http://localhost:8080.\n",
+        })
+        disabled = self.result("--privacy", "--backend", "disabled")
+        self.assertIn("classification skipped", disabled["privacy_note"])
+        self.assertEqual(disabled["privacy_analysis"]["retained"], 3)
+        self.assertGreaterEqual(disabled["privacy_analysis"]["local_dismissals"], 4)
+        self.assertFalse(self.capture.exists())
+
+        self.mode.write_text("review-classify")
+        classified = self.result("--privacy")
+        self.assertEqual(classified["privacy_analysis"]["semantic_dismissals"], 1)
+        self.assertEqual([item["title"] for item in classified["findings"]], ["Potential credential"] * 2)
+        context = json.loads(self.capture.read_text())
+        self.assertEqual(len(context["privacy_candidates"]), 2)
+        for value in (strong, weak, endpoint, "notes.md", "config.ini", "tests/auth.py"):
+            self.assertNotIn(value, self.capture.read_text())
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+
+        self.mode.write_text("review-invalid-classification")
+        invalid = self.result("--privacy")
+        self.assertEqual(invalid["privacy_analysis"]["semantic_dismissals"], 0)
+        self.assertEqual(invalid["privacy_analysis"]["retained"], 3)
+        self.assertEqual(len(invalid["ai_usage"]), 2)
+
+    def test_warning_navigation_restores_review_scroll_positions(self):
+        self.seed({f"service-{index:02}.ini": f"endpoint = http://192.168.10.{index}:8080\n"
+                   for index in range(1, 13)})
+        command = [test_git_smart.ROOT / "bin/git-smart-review", "--privacy", "--backend", "disabled"]
+        term = Session(command, {**self.env, "TERM": "xterm"}, self.work, height=27, width=95)
+        self.addCleanup(term.close)
+        prompt = "Selection [Q]:"
+        term.read(prompt)
+        term.send("\x1b[6~", newline=False)
+        main = viewport(term.read(prompt))
+        self.assertNotIn("Lines 1–", main)
+        term.send("w")
+        term.read("Finding number [B]:")
+        term.send("\x1b[6~", newline=False)
+        warnings = viewport(term.read("Finding number [B]:"))
+        term.send("3")
+        self.assertIn("Return to warning review", term.read("Selection [B]:"))
+        term.send("b")
+        self.assertEqual(viewport(term.read("Finding number [B]:")), warnings)
+        term.send("b")
+        self.assertEqual(viewport(term.read(prompt)), main)
+        term.send("q")
+        term.read()
+        self.assertFalse(self.capture.exists())
+        if self.show_demo:
+            print("=== Scrolled repository review ===\n" + main)
+            print("=== Warning review ===\n" + warnings)
+
+    def test_explicit_reanalysis_keeps_saved_review_until_replaced(self):
+        self.seed({"README.md": "# Fixture\n"})
+        options = ("--docs", "--backend", "disabled")
+        self.terminal("review", [("Selection [Q]", "v")], args=options)
+        draft = self.work / ".git/git-smart-review.json"
+        before = draft.read_bytes()
+        self.write("README.md", "# Changed fixture\n")
+        self.terminal("review", [
+            ("Selection [Q]", "r"), ("Reanalyze? [y/N]", "y"), ("Selection [Q]", "q"),
+        ], code=130, args=options)
+        self.assertEqual(draft.read_bytes(), before)
+        self.terminal("review", [("Selection [Q]", "v")], args=options)
+        self.assertNotEqual(draft.read_bytes(), before)
         self.assertFalse(self.capture.exists())
 
     def test_selective_preview_save_resume_apply_preserves_existing_index(self):
@@ -114,16 +193,19 @@ class ReviewTest(test_git_smart.GitFixture):
             ("Selection [Q]", "s"), ("Finding number [B]", "1"),
             ("Selection [B]", "d"), ("Selection [B]", "w"),
             ("Selection [B]", "b"), ("Selection [B]", "a"), ("Selection [B]", "b"),
-            ("Selection [Q]", "v"),
+            ("Selection [Q]", "w"), ("Finding number [B]", "1"),
+            ("Selection [B]", "b"), ("Finding number [B]", "b"), ("Selection [Q]", "v"),
         ], args=("--docs",))
         self.assertIn("Proposed remediation", captured)
         self.assertIn("Select fixes to approve", captured)
         self.assertIn("Review and apply approved fixes (1)", captured)
+        self.assertIn("Warning review", captured)
         self.assertIn("Create README.md", captured)
         self.assertIn("Create AGENTS.md", captured)
         self.assertIn("Clarify the test procedure", captured)
         self.assertIn("\x1b[32m+", captured)
         self.assertFalse((self.work / "README.md").exists())
+        self.assertIn("Saved review validated · 1 approved", self.cli("review", "--session-status").stdout)
         resumed = self.terminal("review", [
             ("Selection [Q]", "a"), ("Selection [B]", "y"), ("Selection [B]", "b"),
             ("Selection [Q]", "v"),

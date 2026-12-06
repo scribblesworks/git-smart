@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import sys
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -62,7 +64,8 @@ def private(text, identifiers):
 
 def redacted_diff(value, identifiers):
     """Mask identifiers in the display copy before a configured pager sees it."""
-    for expression in (review.SECRET, review.HOME, review.EMAIL, review.INTERNAL, review.PRIVATE_URL):
+    for expression in (review.SECRET, review.CREDENTIAL_ASSIGNMENT, review.HOME, review.EMAIL,
+                       review.INTERNAL, review.PRIVATE_URL):
         value = expression.sub("[withheld]", value)
     for identifier in sorted(identifiers, key=len, reverse=True):
         value = re.sub(re.escape(identifier), "[withheld]", value, flags=re.I)
@@ -143,11 +146,52 @@ def documentation_stub(repo, target, evidence):
     return "".join(lines)
 
 
-def build_context(evidence, missing, scope, limit, custom):
+def candidate_context(findings, texts):
+    """Export fixed labels only. Never include a withheld path, line, or literal."""
+    for finding in findings:
+        if (finding.commit or finding.edits or finding.title not in
+                ("Possible private endpoint", "Possible personal contact", "Potential credential")):
+            continue
+        lines = texts.get(finding.path, "").splitlines()
+        if not 0 < finding.line <= len(lines):
+            continue
+        line = lines[finding.line - 1]
+        if finding.title == "Potential credential" and review.STRONG_CREDENTIAL.search(line):
+            continue
+        signal = {"Possible private endpoint": "endpoint", "Possible personal contact": "email",
+                  "Potential credential": "credential"}[finding.title]
+        if signal != "credential" and any(
+                number != finding.line and any(check == signal for check, *_ in review.signals(value, ()))
+                for number, value in enumerate(lines, 1)):
+            continue
+        before = lines[max(0, finding.line - 3):finding.line - 1]
+        example = any(re.match(r"\s*(?:#+\s*)?(?:example|sample|mock|fixture|test data)\s*[:\-]",
+                               item, re.I) for item in before)
+        assertion = bool(re.match(r"\s*(?:assert\b|self\.assert\w+\()", line))
+        if not (example or assertion):
+            continue
+        yield finding, {
+            "kind": {"Possible private endpoint": "endpoint", "Possible personal contact": "contact",
+                     "Potential credential": "credential assignment"}[finding.title],
+            "role": "documentation" if Path(finding.path).suffix.lower() in (".md", ".rst") else "source or configuration",
+            "explicit_example_label": example,
+            "assertion": assertion,
+        }
+
+
+def build_context(evidence, missing, scope, limit, custom, candidates=()):
     context = {"staged_diff": "", "scope": scope["categories"], "writing_standard": scope["standard"],
                "writing_review": scope["writing_review"], "writing_instructions": custom,
-               "files": [], "missing_documents": []}
+               "files": [], "missing_documents": [], "privacy_candidates": []}
     catalog = {}
+    candidate_catalog = {}
+    for number, (finding, metadata) in enumerate(candidates, 1):
+        ref = f"C{number:04}"
+        candidate = {"id": ref, **metadata}
+        if len(json.dumps(context | {"privacy_candidates": [*context["privacy_candidates"], candidate]})) > limit // 4:
+            break
+        context["privacy_candidates"].append(candidate)
+        candidate_catalog[ref] = finding
     paths = sorted(evidence, key=lambda name: (name.casefold() not in review.EVIDENCE_NAMES, "/" in name, name))
     for index, path in enumerate(paths, 1):
         text = evidence[path]
@@ -164,7 +208,22 @@ def build_context(evidence, missing, scope, limit, custom):
             ref = f"NEW{index}"
             context["missing_documents"].append({"id": ref, "path": path})
             catalog[ref] = (path, None)
-    return context, catalog
+    return context, catalog, candidate_catalog
+
+
+def classified_candidates(response, catalog):
+    seen, dismissed = set(), set()
+    for item in response["candidate_classifications"]:
+        ref = item["id"]
+        if ref in seen or ref not in catalog:
+            raise SmartError("AI review returned an unknown or repeated privacy candidate.")
+        seen.add(ref)
+        finding = catalog[ref]
+        # The backend can never dismiss credential detections, explicit
+        # profile matches, or findings with already validated local fixes.
+        if finding.title != "Potential credential" and item["classification"] in ("synthetic", "intentional"):
+            dismissed.add(finding.id)
+    return dismissed
 
 
 def proposed(response, catalog, identifiers, scope):
@@ -347,7 +406,7 @@ def show_evidence(out, finding, text, identifiers):
         return
     for number in range(max(1, finding.line - 2), min(len(lines), finding.line + 2) + 1):
         value = lines[number - 1]
-        if review.SECRET.search(value):
+        if review.SECRET.search(value) or review.CREDENTIAL_ASSIGNMENT.search(value):
             value = "[credential-like line withheld]"
         else:
             value = redacted_diff(value, identifiers)
@@ -358,10 +417,17 @@ def render_finding(out, finding, number, approved):
     status = ("blocked" if finding.severity == "BLOCKING" else "approved" if approved
               else "review" if finding.severity == "REVIEW_REQUIRED" else "")
     out.group_heading(number, finding.title, status=status)
-    out.warning(finding.severity, finding.explanation, indent="    ", approved=approved)
     if finding.path:
-        suffix = f":{finding.line}" if finding.line else ""
+        suffix = f":{finding.line}" if finding.line else (
+            " (new)" if any(edit.path == finding.path and edit.before is None for edit in finding.edits) else "")
         out.text(ui.filename(finding.path) + suffix, prefix="    ", role="file")
+    for edit in finding.edits:
+        if edit.path != finding.path:
+            suffix = " (new)" if edit.before is None else ""
+            out.text(ui.filename(edit.path) + suffix, prefix="    ", role="file")
+    if finding.path or finding.edits:
+        out.blank()
+    out.warning(finding.severity, finding.explanation, indent="    ", approved=approved)
     if finding.commit:
         out.text(f"Commit {finding.commit}", prefix="    ", role="file")
     out.text(finding.source, prefix="    ", role="file")
@@ -371,7 +437,8 @@ def render_finding(out, finding, number, approved):
         out.text(finding.state.capitalize() + ".", prefix="    ",
                  role="success" if finding.state in ("applied", "resolved") else "file")
     elif finding.edits:
-        out.text("Proposed fix available.", prefix="    ")
+        out.text("Fix approved." if approved else "Proposed fix available.", prefix="    ",
+                 role="success" if approved else "file")
 
 
 def run(repo, args, config, interactive, analyze):
@@ -384,7 +451,9 @@ def run(repo, args, config, interactive, analyze):
     if args.fix and not interactive and not args.dry_run:
         raise SmartError("Applying review fixes requires an interactive terminal. Use git sr --dry-run to inspect.")
     resume = args.resume or args.session_status
-    draft = store.read_checked() if resume else None
+    saved = store.read_checked() if resume or interactive else None
+    draft = saved if resume else None
+    recovery_pending = not resume and saved and saved.get("applying")
     if resume and draft is None:
         if args.session_status:
             print(json.dumps({"status": "empty"}) if args.json else "No saved repository review for this worktree.")
@@ -409,13 +478,16 @@ def run(repo, args, config, interactive, analyze):
     if args.allow_sensitive:
         raise SmartError("Repository review always withholds sensitive content.")
     with args.activity.run("Scanning tracked repository files", detail="Local analysis"):
-        findings, texts, evidence, coverage = review.scan(
+        findings, texts, evidence, coverage, dismissed = review.scan(
             repo, revision=revision, categories=scope["categories"], identifiers=identifiers,
             exceptions=exceptions, excludes=scope["excluded"], maximum=scope["maximum"],
             file_bytes=scope["file_bytes"], identity=identity)
     fingerprint = observation(repo, texts, profile_hash)
     history_coverage = None
     approved = set()
+    privacy_notice = "Semantic candidate classification skipped (AI disabled)." if backend == "disabled" else ""
+    local_dismissed = len(dismissed)
+    semantic_dismissed = 0
     note = "Deterministic checks only. Semantic review and AI-generated fixes skipped."
     if draft:
         if draft.get("profile_hash") != profile_hash:
@@ -431,6 +503,7 @@ def run(repo, args, config, interactive, analyze):
                 approved.discard(finding.id)
         history_coverage = draft.get("history")
         coverage["ai_files"] = draft.get("ai_files", 0)
+        semantic_dismissed = draft.get("semantic_dismissals", 0)
         note = "Saved results. No new AI request was made."
     else:
         if scope["history"]:
@@ -452,14 +525,19 @@ def run(repo, args, config, interactive, analyze):
         elif backend != "disabled":
             try:
                 custom = instructions(args.user_config, identifiers)
-                context, catalog = build_context(evidence, missing, scope, limit, custom)
-                if catalog:
+                context, catalog, candidates = build_context(evidence, missing, scope, limit, custom,
+                                                              candidate_context(findings, texts))
+                if catalog or candidates:
                     for attempt in (False, True):
                         try:
                             response = analyze("review", args, config, context, [], False,
                                                staged_paths=[], repair=attempt, repair_progress="1/1")
                             coverage["ai_files"] = len(context["files"])
                             fixes = proposed(response, catalog, identifiers, scope)
+                            ignored = classified_candidates(response, candidates)
+                            semantic_dismissed = len(ignored)
+                            dismissed.extend(["AI corroborated explicit example context"] * semantic_dismissed)
+                            findings = [finding for finding in findings if finding.id not in ignored]
                             note = "AI-assisted review used the supplied files only."
                             findings = correlate(findings, fixes)
                             break
@@ -488,6 +566,11 @@ def run(repo, args, config, interactive, analyze):
                  for edit in finding.edits):
             finding.action = "The candidate fix targets a protected path or leaves sensitive content in the replacement."
             finding.edits.clear()
+    privacy_counts = {"local_dismissals": local_dismissed, "semantic_dismissals": semantic_dismissed,
+                      "retained": sum(finding.category in ("privacy", "portability") for finding in findings)}
+    if args.verbose or args.debug:
+        for reason, count in sorted(Counter(dismissed).items()):
+            print(f"Privacy review omitted {count}: {reason}.", file=sys.stderr)
     if args.json:
         rows = [{"id": finding.id, **asdict(finding)} for finding in findings]
         for row in rows:
@@ -500,29 +583,48 @@ def run(repo, args, config, interactive, analyze):
                 if private(edit["after"], identifiers):
                     edit["after"] = "[withheld]"
         print(json.dumps({"scope": scope, "backend": backend, "note": note, "coverage": coverage,
-                          "history": history_coverage, "findings": rows, "ai_usage": args.ai_usage}))
+                          "history": history_coverage, "findings": rows, "ai_usage": args.ai_usage,
+                          "privacy_analysis": privacy_counts, "privacy_note": privacy_notice}))
         return 0
 
     tree = "Dirty" if repo.git("-c", "core.fsmonitor=false", "status", "--porcelain", "-z", local_objects=True) else "Clean"
 
     def header(out):
         out.heading("Repository review")
-        out.text(f"Profile: {scope['profile']} · Scope: {'committed HEAD' if revision else 'current tracked working-tree files'}")
+        out.text(f"Profile: {'Public release' if scope['profile'] == 'public-ready' else scope['profile'].capitalize()}")
+        out.text(f"Backend: {BACKEND_LABELS[backend]}")
         out.text(f"Working tree: {tree}")
-        out.text(f"Backend: {BACKEND_LABELS[backend]} · Writing standard: {STANDARDS[scope['standard']]}")
+        out.text(f"Scope: {'committed HEAD' if revision else 'current tracked working-tree files'}")
+        if backend == "disabled" and not draft:
+            out.text("Deterministic checks only. Semantic candidate classification skipped (AI disabled).")
+        out.blank()
+
+    def summary(out, *, warnings_only=False):
+        fixable = sum(bool(finding.edits) and finding.state == "outstanding" for finding in findings)
+        outstanding = sum(finding.severity == "REVIEW_REQUIRED" and finding.state == "outstanding"
+                          and finding.id not in approved for finding in findings)
+        out.screen_summary = f"{fixable} fixes available · {outstanding} require review · {len(approved)} approved"
+        out.heading("Review summary", blank=True)
+        out.metrics((("Findings", len(findings)), ("Fixes available", fixable), ("Requires review", outstanding),
+                     ("Approved", len(approved)), ("Skipped", sum(item.state == "skipped" for item in findings))))
+        if warnings_only:
+            return
+        out.heading("Review coverage", blank=True)
         out.text(note)
+        if privacy_notice:
+            out.text(privacy_notice)
         if not identifiers:
             out.text("Privacy profile is empty. General privacy checks still run.")
             out.text("To fill in your basic profile, run:")
             out.text("git smart config privacy-profile", prefix="  ", role="file")
-        out.text("Formal writing compliance: not evaluated.")
-        count = sum(finding.edits != [] and finding.state == "outstanding" for finding in findings)
-        out.blank()
-        out.text(f"{ui.count_label(len(findings), 'finding')} · {ui.count_label(count, 'fix', 'fixes')} available")
+        out.text(f"Writing standard: {STANDARDS[scope['standard']]} · Formal compliance not evaluated.")
+        out.text(f"Privacy and portability: {privacy_counts['retained']} retained · "
+                 f"{privacy_counts['local_dismissals']} local dismissals · "
+                 f"{privacy_counts['semantic_dismissals']} semantic dismissals")
         out.text(f"Tracked {coverage['tracked']} · Locally scanned {coverage['text']} · Sent to AI {coverage['ai_files']}")
         out.text("AI context prioritizes sanitized documentation, manifests, and source files that fit the request budget.")
         out.text("Withheld files were scanned locally and kept out of AI context. Excluded files were outside the local scan scope.")
-        if not draft:
+        if not resume:
             out.text(f"Other locally scanned files not in AI results: "
                      f"{coverage['text'] - coverage['withheld'] - coverage['ai_files']} "
                      "(file type, budget, or AI unavailable or disabled).")
@@ -540,12 +642,15 @@ def run(repo, args, config, interactive, analyze):
         out.text("Findings reflect the scanned evidence. Review coverage does not certify publication readiness.", role="file")
 
     def persist(applying=()):
-        nonlocal draft
+        nonlocal saved
+        if recovery_pending:
+            raise SmartError("An interrupted remediation checkpoint is still saved. Resume it before replacing it.")
         record = {"version": 1, "scope": scope, "fingerprint": fingerprint, "profile_hash": profile_hash,
                   "findings": saved_findings(findings, identifiers), "approved": sorted(approved),
-                  "history": history_coverage, "ai_files": coverage["ai_files"], "applying": list(applying)}
-        store.save(record, draft)
-        draft = record
+                  "history": history_coverage, "ai_files": coverage["ai_files"], "applying": list(applying),
+                  "semantic_dismissals": semantic_dismissed}
+        store.save(record, saved)
+        saved = record
 
     def title_diff(finding, screen):
         ui.review_diff(screen, repo, redacted_diff(review_changes.diff(finding.edits), identifiers), "Proposed remediation · " + finding.title)
@@ -560,7 +665,9 @@ def run(repo, args, config, interactive, analyze):
         return answer if any(answer == str(number) for number, _ in choices) else ""
 
     if args.session_status:
-        header(ui.Display())
+        out = ui.Display()
+        header(out)
+        summary(out)
         print(f"Saved review validated · {len(approved)} approved")
         return 0
     if not interactive or args.dry_run:
@@ -569,8 +676,11 @@ def run(repo, args, config, interactive, analyze):
         for number, finding in enumerate(findings, 1):
             out.group_gap(number - 1)
             render_finding(out, finding, number, finding.id in approved)
+        summary(out)
         return 0
-    notice = ""
+    notice = ("Saving or applying this review replaces the previous saved review."
+              if saved and not resume else "")
+    warning_review = False
     with Screens(args.navigation_style, diff=args.diff_preferences) as screen:
         while True:
             indexed = list(enumerate(findings, 1))
@@ -579,25 +689,63 @@ def run(repo, args, config, interactive, analyze):
             exceptions_available = [(number, finding) for number, finding in indexed
                                     if finding.exception and finding.state in ("outstanding", "accepted exception")]
             def overview(out):
-                header(out)
-                for number, finding in enumerate(findings, 1):
-                    out.group_gap(number - 1)
+                if warning_review:
+                    out.heading("Warning review")
+                else:
+                    header(out)
+                rows = [(number, finding) for number, finding in indexed
+                        if not warning_review or finding.severity != "INFO"]
+                for offset, (number, finding) in enumerate(rows):
+                    out.group_gap(offset)
                     render_finding(out, finding, number, finding.id in approved)
+                summary(out, warnings_only=warning_review)
                 if notice:
                     out.text(notice)
+                if warning_review:
+                    out.actions((("B", "Return to findings"),))
+                    return
                 actions = [("V", "Save and exit"), ("Q", "Cancel")]
                 if findings:
                     actions.insert(0, ("I", "Inspect finding"))
                 if fixable:
                     actions[1:1] = [("D", "Inspect proposed diff"), ("S", "Select fixes to approve")]
+                if any(finding.severity != "INFO" for finding in findings):
+                    actions.insert(-2, ("W", "Review warnings"))
                 if exceptions_available:
-                    actions.insert(-2, ("W", "Manage privacy exceptions"))
+                    actions.insert(-2, ("P", "Manage privacy exceptions"))
+                actions.insert(-2, ("R", "Reanalyze repository"))
                 if approved:
                     actions.insert(0, ("A", f"Review and apply approved fixes ({len(approved)})"))
+                elif fixable:
+                    actions.insert(0, ("A", f"Review fixes for application ({len(fixable)})"))
                 out.actions(actions)
+                out.text("Enter a finding number to inspect it.")
 
-            answer = screen.ask(overview, "Selection [Q]: ", "q", key="repository-review").lower()
+            answer = screen.ask(overview, "Finding number [B]: " if warning_review else "Selection [Q]: ",
+                                "b" if warning_review else "q",
+                                key="review-warnings" if warning_review else "repository-review").lower()
             notice = ""
+            if warning_review and answer in ("b", "q"):
+                warning_review = False
+                continue
+            if warning_review and not any(answer == str(number) and finding.severity != "INFO"
+                                          for number, finding in indexed):
+                notice = "Enter a displayed finding number or B."
+                continue
+            if answer == "w" and any(finding.severity != "INFO" for finding in findings):
+                warning_review = True
+                continue
+            if answer == "r":
+                def reanalyze(out):
+                    out.heading("Reanalyze repository")
+                    out.text("A fresh review discards unsaved decisions and may make a new AI request.")
+                    if resume:
+                        out.text("A fresh review uses the current scope settings instead of the saved scope.")
+                if screen.ask(reanalyze, "Reanalyze? [y/N]: ", "n").lower() == "y":
+                    with screen.suspended():
+                        launcher = Path(__file__).resolve().parents[2] / "bin/git-smart-review"
+                        os.execv(launcher, [str(launcher), *(arg for arg in sys.argv[1:] if arg != "--resume")])
+                continue
             if answer == "q":
                 return 130
             if answer == "v":
@@ -668,10 +816,10 @@ def run(repo, args, config, interactive, analyze):
             shortcut = answer
             if answer == "i" and findings:
                 answer = choose_finding(screen, "Inspect finding", indexed)
-            elif answer in ("d", "s") and fixable:
+            elif answer in ("a", "d", "s") and fixable:
                 answer = choose_finding(screen, "Inspect proposed diff" if answer == "d" else "Select fixes to approve",
                                         fixable)
-            elif answer == "w" and exceptions_available:
+            elif answer == "p" and exceptions_available:
                 answer = choose_finding(screen, "Manage privacy exceptions", exceptions_available)
             if not answer:
                 continue
@@ -690,7 +838,7 @@ def run(repo, args, config, interactive, analyze):
                         show_evidence(out, finding, texts.get(finding.path), identifiers)
                     if not finding.edits and finding.state == "outstanding":
                         out.text("No proposed fix. " + manual_reason(finding), role="file")
-                    actions = [("B", "Return to findings")]
+                    actions = [("B", "Return to warning review" if warning_review else "Return to findings")]
                     if finding.edits and finding.state == "outstanding":
                         actions[:0] = [("D", "Inspect proposed diff"),
                                        ("A", "Revoke fix approval" if finding.id in approved else "Approve fix"),

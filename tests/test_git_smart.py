@@ -61,7 +61,11 @@ elif prompt.startswith(("Review sanitized repository", "Return a corrected repos
                                  action="Clarify the procedure.", file=entry["id"], writing_only=True,
                                  edits=[dict(file=entry["id"], old="Sometimes commence testing with npm test.",
                                              new="Run `npm test`.")]))
-    result = {"findings": findings}
+    classifications = []
+    if mode in ("review-classify", "review-invalid-classification"):
+        classifications = [dict(id=item["id"] if mode == "review-classify" else "unknown",
+                                classification="synthetic") for item in context["privacy_candidates"]]
+    result = {"findings": findings, "candidate_classifications": classifications}
 elif prompt.startswith("Correct the rejected"):
     result = context["rejected_plan"]
     if mode == "repair-fail":

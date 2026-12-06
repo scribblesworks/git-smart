@@ -19,6 +19,18 @@ INTERNAL = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.(?:internal|local|lan|corp|home\.
 ATTRIBUTION = re.compile(r"copyright|contributors?|authors?|spdx", re.I)
 NETWORKS = tuple(ipaddress.ip_network(entry) for entry in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PRIVATE_URL = re.compile(r"(?:ssh://|git@)[^\s<>]+")
+CREDENTIAL_ASSIGNMENT = re.compile(
+    r"\b(?:[a-z0-9]+[_-])*(?:password|secret|api[_-]?key|token)[\"']?\s*[:=]\s*"
+    r"[\"']?([^\s\"',;}]{6,})", re.I)
+STRONG_CREDENTIAL = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+    r"|\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]{12,}", re.I)
+PLACEHOLDER = re.compile(
+    r"(?:(?:example|dummy|fake|mock|test|synthetic|fixture)[_-])+"
+    r"(?:api[_-]key|key|password|token|secret|credential|(?:private[_-])?value)(?:[_-][0-9]+)?"
+    r"|(?:mock|fixture)(?:credential|secret|token)[0-9]+"
+    r"|changeme|replace[_-]me|your[_-](?:api[_-]key|token|password)",
+    re.I)
 SHELL_HOME = re.compile(r'(\s*(?:cd |[A-Za-z_][A-Za-z0-9_]*=))"(/(?:home|Users)/[\w.-]+)(/[\w./-]*)?"(\s*)')
 SKIP = {".venv", "venv", "node_modules", "__pycache__", "dist", "build", "vendor", ".terraform", ".cache"}
 RUNTIME = {".DS_Store", "Thumbs.db", ".coverage"}
@@ -142,7 +154,7 @@ def literals(line, identifiers):
 
 
 def signals(line, identifiers):
-    if SECRET.search(line):
+    if SECRET.search(line) or CREDENTIAL_ASSIGNMENT.search(line):
         yield "credential", "Potential credential", "A local credential pattern matched. The value was withheld."
     if literals(line, identifiers):
         if ATTRIBUTION.search(line):
@@ -163,17 +175,30 @@ def signals(line, identifiers):
             yield "email", "Possible personal contact", "Verify whether this contact address belongs in project content."
 
 
-def illustrative(check, value):
+def illustrative(check, value, path):
     """Classify recognizable examples for display only. Transmission stays conservative."""
     if check == "credential":
-        matches = list(SECRET.finditer(value))
-        return all(
-            (match[0].startswith("-----BEGIN ") and
-             value.lstrip().startswith('r"') and "[A-Z ]*" in value)
-            or re.search(r"(?i)[:=]\s*[\"']?(?:synthetic[_-]|fixture[_-]|example[_-]|dummy[_-])",
-                         match[0])
-            for match in matches
+        # Recognize a literal detector fragment only when it has the regex
+        # quantifier and alternation. Real key material takes precedence.
+        strong = STRONG_CREDENTIAL.sub("", value)
+        regex_marker = bool(re.fullmatch(r"""\s*r(['"])-----BEGIN \[A-Z \]\*PRIVATE KEY-----\|.*\1\s*,?\s*""",
+                                         value))
+        if STRONG_CREDENTIAL.search(value) and (not regex_marker or
+                len(list(STRONG_CREDENTIAL.finditer(value))) != 1):
+            return False
+        if re.fullmatch(r"\s*\w+\s*=\s*re\.compile\(\s*", value):
+            return True
+        assignments = list(CREDENTIAL_ASSIGNMENT.finditer(strong))
+        location = PurePosixPath(path)
+        example_context = (
+            bool(set(location.parts) & {"tests", "test", "fixtures", "examples", "mocks"})
+            or location.name.startswith("test_")
+            or location.suffix.casefold() in (".md", ".rst", ".example", ".sample")
+            or bool(re.search(r"\b(?:fake|mock|test|example)[_-]\w*\s*[:=]", value, re.I))
         )
+        return (regex_marker or (bool(assignments) and example_context)) and all(
+            PLACEHOLDER.fullmatch(re.sub(r"(?:\\x1b\[[0-9;]*m|\\[nr])+$", "", item[1], flags=re.I))
+            for item in assignments)
     if check == "endpoint":
         _, _, expression = value.partition("=")
         if expression.strip() == f're.compile(r"{PRIVATE_URL.pattern}")':
@@ -183,11 +208,15 @@ def illustrative(check, value):
                      if all(int(part) <= 255 for part in match[0].split("."))
                      and any(ipaddress.ip_address(match[0]) in network for network in NETWORKS)]
         return (not PRIVATE_URL.search(value) and
-                all(value[match.end():].startswith(".md") or match[0].rsplit(".", 1)[-1].isupper()
+                all(value[match.end():].startswith(".md") or
+                    (match[0].rsplit(".", 1)[-1].isupper() and not any(quote in value for quote in ('"', "'")))
                     for match in domains) and
                 all(any(value[match.start():].startswith(str(network)) for network in NETWORKS)
                     for match in addresses))
-    expressions = {"home-path": HOME, "email": EMAIL}
+    if check == "email":
+        return all(re.search(r"(?i)@(?:[\w-]+\.)*(?:example\.(?:com|net|org)|[\w-]+\.(?:example|test|invalid))$",
+                             item[0]) for item in EMAIL.finditer(value))
+    expressions = {"home-path": HOME}
     if check in expressions:
         return all(re.search(r"(?i)(?:^|[/@])(?:example(?:[-.]|$)|fixture[-.])", item[0])
                    for item in expressions[check].finditer(value))
@@ -228,6 +257,7 @@ def inspect_text(path, text, categories, identifiers, exceptions, identity, revi
     findings = []
     private = False
     proposed = set()
+    dismissed = []
     for line, value in enumerate(text.splitlines(), 1):
         matches = list(signals(value, identifiers))
         checks = {match[0] for match in matches}
@@ -235,29 +265,29 @@ def inspect_text(path, text, categories, identifiers, exceptions, identity, revi
             private = True
             if check == "attribution":
                 continue
+            strong = check == "credential" and STRONG_CREDENTIAL.search(value)
+            kind = "strong-credential" if strong else check
             category = "privacy" if check in ("credential", "identifier", "email") else "portability"
             if (category not in categories and not (revision or (check in ("home-path", "endpoint") and "privacy" in categories))
-                    or check in known or (check == "endpoint" and "identifier" in checks and "privacy" in categories)
+                    or kind in known or (check == "endpoint" and "identifier" in checks and "privacy" in categories)
                     or (check == "email" and "identifier" in checks and "privacy" in categories)):
                 continue
-            example = illustrative(check, value)
-            if example and not revision and (path.startswith("tests/") or
-                    (check != "credential" and "identifier" not in checks)):
+            example = illustrative(check, value, path)
+            if example and "identifier" not in checks:
+                dismissed.append({"credential": "Recognized placeholder or credential detection regex",
+                                  "endpoint": "Recognized detector syntax or network definition",
+                                  "home-path": "Recognized example home path",
+                                  "email": "Recognized example email address"}[check])
                 continue
-            if example and check == "credential":
-                if any(item.title == "Credential-like example or detection pattern" for item in findings):
-                    continue
-                title = "Credential-like example or detection pattern"
-                explanation = "The match resembles a placeholder or a detection rule. It was still withheld from AI."
-            else:
-                known.add(check)
             key = digest([identity, path, check, line, value]) if check != "credential" else ""
             global_key = digest(["global", path, check, line, value]) if key else ""
             if key and (key in exceptions or global_key in exceptions) and not revision:
                 continue
+            known.add(kind)
+            if strong:
+                explanation = "The value matches a high-confidence key or token format. It was withheld from AI."
             action = {
-                "credential": ("Verify the value locally if this was intended as an example." if example else
-                               "Verify locally. Revoke or rotate confirmed credentials before history cleanup."),
+                "credential": "Verify locally. Revoke or rotate confirmed credentials before history cleanup.",
                 "identifier": "Decide whether this identifier should stay or which configuration should replace it.",
                 "email": "Confirm whether the owner intended to publish this contact address.",
                 "endpoint": "Check who needs this endpoint and how deployments should configure it.",
@@ -273,11 +303,11 @@ def inspect_text(path, text, categories, identifiers, exceptions, identity, revi
                     proposed.add(line)
                     action = ("Set the named environment variable before running Compose."
                               if check != "home-path" else "Use the current user's HOME directory.")
-            findings.append(Finding(category, "REVIEW_REQUIRED" if check in ("credential", "identifier") and not example else "ADVISORY",
+            findings.append(Finding(category, "REVIEW_REQUIRED" if check in ("credential", "identifier") else "ADVISORY",
                                     title, explanation, path, line, "Local " + ("history scan" if revision else "scan"),
                                     action, edits, revision, key if not revision else "",
                                     global_exception=global_key if not revision else ""))
-    return findings, private
+    return findings, private, dismissed
 
 
 def evidence_candidate(path):
@@ -291,6 +321,7 @@ def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maxim
     findings, texts, evidence = [], {}, {}
     coverage = {"tracked": len(paths), "text": 0, "large": 0, "binary": 0, "excluded": 0,
                 "special": 0, "unavailable": 0, "budget": 0, "withheld": 0, "ai_files": 0}
+    dismissed = []
     # Give root documentation and manifests priority within the local budget.
     ordered = sorted(paths, key=lambda name: ("/" in name, not evidence_candidate(name), name))
     for path in ordered:
@@ -323,7 +354,8 @@ def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maxim
         coverage[kind] += 1
         if text is None:
             continue
-        detected, private = inspect_text(path, text, categories, identifiers, exceptions, identity)
+        detected, private, examples = inspect_text(path, text, categories, identifiers, exceptions, identity)
+        dismissed.extend(examples)
         findings.extend(detected)
         texts[path] = text
         if private or sensitive or not path.isprintable() or any(signals(path, identifiers)) or generated:
@@ -359,7 +391,7 @@ def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maxim
             findings.append(Finding("hygiene", "ADVISORY", "No root ignore file",
                                     "An ignore rule can prevent common local credential files from being added.",
                                     ".gitignore", edits=[Edit(".gitignore", None, ".env\n.env.*\n!.env.example\n")]))
-    return findings, texts, evidence, coverage
+    return findings, texts, evidence, coverage, dismissed
 
 
 def history(repo, categories, identifiers, limit, file_limit, file_bytes, excludes, identity):
@@ -390,7 +422,7 @@ def history(repo, categories, identifiers, limit, file_limit, file_bytes, exclud
                                      source="Local history scan", action="Inspect locally and rotate exposed credentials.",
                                      commit=commit))
             if text is not None:
-                result, _ = inspect_text(path, text, categories, identifiers, (), identity, commit)
+                result, _, _ = inspect_text(path, text, categories, identifiers, (), identity, commit)
                 found.extend(result)
     return found, {"commits": scanned, "path_blobs": visited, "unavailable": unavailable, "limited": len(revisions) > scanned or visited >= file_limit,
                    "shallow": repo.git("rev-parse", "--is-shallow-repository").strip() == b"true"}

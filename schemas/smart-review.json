@@ -75,10 +75,35 @@
         ],
         "additionalProperties": false
       }
+    },
+    "candidate_classifications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "classification": {
+            "type": "string",
+            "enum": [
+              "retain",
+              "synthetic",
+              "intentional"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "classification"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
-    "findings"
+    "findings",
+    "candidate_classifications"
   ],
   "additionalProperties": false
 }

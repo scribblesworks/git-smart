@@ -19,6 +19,7 @@ INTERNAL = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.(?:internal|local|lan|corp|home\.
 ATTRIBUTION = re.compile(r"copyright|contributors?|authors?|spdx", re.I)
 NETWORKS = tuple(ipaddress.ip_network(entry) for entry in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PRIVATE_URL = re.compile(r"(?:ssh://|git@)[^\s<>]+")
+SHELL_HOME = re.compile(r'(\s*(?:cd |[A-Za-z_][A-Za-z0-9_]*=))"(/(?:home|Users)/[\w.-]+)(/[\w./-]*)?"(\s*)')
 SKIP = {".venv", "venv", "node_modules", "__pycache__", "dist", "build", "vendor", ".terraform", ".cache"}
 RUNTIME = {".DS_Store", "Thumbs.db", ".coverage"}
 EVIDENCE_NAMES = {"readme", "agents.md", "claude.md", "makefile", "dockerfile", "pyproject.toml",
@@ -166,11 +167,14 @@ def shell_fix(path, text, line):
     if not path.endswith(".sh"):
         return []
     lines = text.splitlines(keepends=True)
-    match = re.fullmatch(r'(\s*(?:cd |[A-Za-z_][A-Za-z0-9_]*=))"(/(?:home|Users)/[\w.-]+)(/[\w./-]*)?"(\s*)', lines[line - 1])
-    if not match:
+    selected = SHELL_HOME.fullmatch(lines[line - 1])
+    if not selected:
         return []
-    before, _, tail, after = match.groups()
-    lines[line - 1] = before + '"${HOME}' + (tail or "") + '"' + after
+    for index, value in enumerate(lines):
+        match = SHELL_HOME.fullmatch(value)
+        if match and match[2] == selected[2]:
+            before, _, tail, after = match.groups()
+            lines[index] = before + '"${HOME}' + (tail or "") + '"' + after
     return [Edit(path, text, "".join(lines))]
 
 

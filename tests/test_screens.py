@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 import test_git_smart
-from git_smart.screens import ENTER, LEAVE, REDRAW
+from git_smart.screens import ENTER, LEAVE, MOUSE_OFF, MOUSE_ON, REDRAW
 
 ESC = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -128,21 +128,32 @@ class ScreenTest(test_git_smart.GitFixture):
         self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
         self.assertFalse(self.git("ls-files"))
 
-    def test_paging_resize_fallback_and_interrupt(self):
+    def test_scroll_resize_fallback_and_interrupt(self):
         self.setup_changes()
         session = self.start(height=12, width=55)
-        first = session.read("Selection [Q]:")
-        self.assertIn("Page 1/", viewport(first))
-        session.send("+")
-        second = session.read("Selection [Q]:")
-        self.assertIn("Page 2/", viewport(second))
+        prompt = "Selection [Q]:"
+        first = session.read(prompt)
+        self.assertIn(MOUSE_ON, first)
+        self.assertIn("Lines 1–", viewport(first))
+        self.assertIn("Keys A I S W D E R Q", viewport(first))
+        for sequence, line in (("\x1b[B", 2), ("\x1b[<65;1;1M", 5), ("\x1b[<64;1;1M", 2),
+                               ("\x1b[A", 1), ("\x1b[6~", 7), ("\x1b[5~", 1)):
+            session.send(sequence, newline=False)
+            self.assertIn(f"Lines {line}–", viewport(session.read(prompt)))
+        session.send("\x1b[F", newline=False)
+        bottom = viewport(session.read(prompt))
+        self.assertIn("remain unstaged", bottom)
+        self.assertNotIn("Lines 1–", bottom)
+        session.send("\x1b[H", newline=False)
+        self.assertIn("Lines 1–", viewport(session.read(prompt)))
         session.resize(90, 72)
-        resized = viewport(session.read("Selection [Q]:"))
+        resized = viewport(session.read(prompt))
         self.assertIn("Proposed commit plan", resized)
         self.assertIn("Plan summary", resized)
-        os.kill(session.pid, signal.SIGINT)
+        session.send("\x03", newline=False)
         interrupted = session.read("Cancelled.")
         self.assertIn(LEAVE, interrupted)
+        self.assertIn(MOUSE_OFF, interrupted)
         for args, term in ((("--navigation-style", "append"), "xterm"), ((), "dumb")):
             fallback = self.start(*args, term=term)
             shown = fallback.read("Selection [Q]:")
@@ -171,6 +182,44 @@ class ScreenTest(test_git_smart.GitFixture):
         self.assertIn("Proposed commit plan", viewport(session.read("Selection [Q]:")))
         session.send("")
         session.read("Batch cancelled.")
+
+    def test_long_fixture_restores_scroll_and_keeps_controls_visible(self):
+        command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]
+        session = Session(command, {**self.env, "TERM": "xterm-256color", "GIT_PAGER": "cat"},
+                          self.temp, height=27, width=90)
+        self.addCleanup(session.close)
+        prompt = "Selection [Q]:"
+        frames = [("Initial plan", session.read(prompt))]
+        session.send("\x1b[6~", newline=False)
+        frames.append(("Page Down within the document", session.read(prompt)))
+        session.send("\x1b[<65;18;12M", newline=False)
+        frames.append(("Wheel down", session.read(prompt)))
+        before = viewport(frames[-1][1])
+        self.assertIn("Execute eligible commits (7)", before)
+        self.assertNotIn("Lines 1–", before)
+        for keys, marker, label in (("8", "Selection [B]:", "Group details"),
+                                    ("w", "Selection [B]:", "Warnings"),
+                                    ("b", "Selection [B]:", "Back to group"),
+                                    ("d", "Selection [B]:", "Complete diff"),
+                                    ("b", "Selection [B]:", "Back from diff"),
+                                    ("b", prompt, "Restored plan at saved offset")):
+            session.send(keys)
+            frames.append((label, session.read(marker)))
+        self.assertEqual(viewport(frames[-1][1]), before)
+        session.resize(22, 63)
+        frames.append(("Resized viewport", session.read(prompt)))
+        session.send("\x1b[H", newline=False)
+        frames.append(("Home", session.read(prompt)))
+        self.assertIn("Lines 1–", viewport(frames[-1][1]))
+        session.send("q")
+        frames.append(("Normal terminal", session.read("No changes were staged or committed by Git Smart.")))
+        self.assertIn(MOUSE_OFF, frames[-1][1])
+        if self.show_demo:
+            for label, frame in frames:
+                # Strip screen and mouse controls from the capture and keep terminal colors.
+                active = frame.split(REDRAW)[-1]
+                print(f"\n=== {label} ===\n" + ESC.sub(
+                    lambda match: match[0] if match[0].endswith("m") else "", active).replace("\r", ""))
 
     def test_fixture_capture(self):
         command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]

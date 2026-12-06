@@ -61,7 +61,7 @@ def review_diff(screens, repo, value, title="Complete diff"):
         out.raw(value or "No diff available.")
         out.actions((("B", "Return"),))
 
-    while screens.ask(render, "Selection [B]: ", "b").lower() not in ("b", "q"):
+    while screens.ask(render, "Selection [B]: ", "b", key=("diff", title)).lower() not in ("b", "q"):
         pass
 
 
@@ -112,8 +112,11 @@ def filename(path):
 class Display:
     """Width-aware, theme-native terminal typography."""
 
-    def __init__(self, stream=None, width=None, *, colors=None):
+    def __init__(self, stream=None, width=None, *, colors=None, controls=None):
         self.stream = sys.stdout if stream is None else stream
+        self.controls = controls
+        self.action_keys = []
+        self.screen_summary = ""
         self.width = width or shutil.get_terminal_size((80, 24)).columns
         self.colors = (self.stream.isatty() and "NO_COLOR" not in os.environ
                        and os.getenv("TERM") != "dumb") if colors is None else colors
@@ -150,6 +153,10 @@ class Display:
             self.text(safe_path(resolution), prefix=indent + "  ")
 
     def actions(self, actions):
+        if self.controls is not None:
+            self.action_keys.extend(key for key, _ in actions)
+            Display(self.controls, self.width, colors=self.colors).actions(actions)
+            return
         self.heading("Available actions", blank=True)
         self.blank()
         for key, label in actions:

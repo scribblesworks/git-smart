@@ -121,6 +121,12 @@ class PlanView:
     def summary(self, decisions):
         out = self.out
         counts = Counter(decisions.values())
+        out.screen_summary = " · ".join(
+            f"{count} {label}" for count, label in (
+                (counts["eligible"], "eligible"), (counts["review"], "requires review"),
+                (counts["blocked"] + counts["index"], "blocked"),
+            ) if count or label == "eligible"
+        )
         out.heading("Plan summary", blank=True)
         out.blank()
         metrics = [("Eligible commits", counts["eligible"]), ("Requires review", counts["review"]),
@@ -247,7 +253,9 @@ class Review:
             finally:
                 self.view.out = previous
 
-        answer = self.screens.ask(draw, label, default).lower().split()
+        screen, target = self.stack[-1]
+        key = screen, getattr(target, "id", target if isinstance(target, str) else None), label
+        answer = self.screens.ask(draw, label, default, key=key).lower().split()
         self.notice = ""
         return answer
 

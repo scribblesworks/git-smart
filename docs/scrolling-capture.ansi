@@ -1,0 +1,306 @@
+=== Initial plan ===
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose deployment
+    .gitignore
+    admin/compose.yaml
+
+[2] feat(archive): add the document archive service
+    archive/compose.yaml
+
+[3] chore(logging): forward worker and network service logs to GELF
+    media/compose.yaml (1 of 7 hunks)
+    network/compose.yaml
+Lines 1–12 of 59
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Page Down within the document ===
+Proposed commit plan
+    network/compose.yaml
+
+[4] chore(build): mount the shared Docker builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build
+              directory contains only shared inputs.
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+[6] feat(gateway): connect the API gateway to local inference
+Lines 12–23 of 59
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Wheel down ===
+Proposed commit plan
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build
+              directory contains only shared inputs.
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+[6] feat(gateway): connect the API gateway to local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+Lines 15–26 of 59
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Group details ===
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+Lines 1–14 of 24
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Warnings ===
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Warnings
+
+  Advisory: Automatically imports discs before someone can review their contents.
+
+  Review required: Some hook files may contain generated runtime state.
+    Review the files before approving this group.
+Approval applies to this group only. It does not authorize sending sensitive content.
+
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to group details
+
+Selection [B]:
+
+=== Back to group ===
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+Lines 1–14 of 24
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Complete diff ===
+Complete diff for group [8]
+
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -1,1 +1,1 @@
+-old
++new
+
+Available actions
+
+  [B]  Return
+
+Selection [B]:
+
+=== Back from diff ===
+Group [8]
+
+feat(media): queue automatic disc imports for the media worker
+
+Files
+
+  media/compose.yaml (6 of 7 hunks)
+  media/config/hooks/hook-1.sh
+  media/config/hooks/hook-2.sh
+  media/config/hooks/hook-3.sh
+  media/config/hooks/hook-4.sh
+  media/config/hooks/hook-5.sh
+  media/config/hooks/hook-6.sh
+
+Dependencies
+Lines 1–14 of 24
+Available actions
+
+  [D]  View complete diff
+  [F]  View file and hunk details
+  [W]  Review warnings
+  [E]  Edit commit message
+  [A]  Approve this group for execution
+  [S]  Skip group
+  [B]  Return to plan
+
+Selection [B]:
+
+=== Restored plan at saved offset ===
+Proposed commit plan
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build
+              directory contains only shared inputs.
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+[6] feat(gateway): connect the API gateway to local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+Lines 15–26 of 59
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Resized viewport ===
+Proposed commit plan
+[4] chore(build): mount the shared Docker builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files.
+              Check that the build directory contains only
+              shared inputs.
+
+Lines 15–21 of 66
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Home ===
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose deployment
+    .gitignore
+    admin/compose.yaml
+
+[2] feat(archive): add the document archive service
+Lines 1–7 of 66
+7 eligible · 1 requires review
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Normal terminal ===
+ [0mBatch cancelled.
+No changes were staged or committed by Git Smart.

@@ -1,0 +1,236 @@
+=== Clean public-release review with AI disabled ===
+Repository review
+Profile: public-ready · Scope: current tracked working-tree files
+Working tree: Clean
+Backend: Disabled (deterministic operations only) · Writing standard: ASD-STE100 principles
+Deterministic checks only. Semantic review and AI-generated fixes skipped.
+Formal writing compliance: not evaluated.
+
+8 findings · 5 fixes available
+Tracked 7 · Locally scanned 6 · Sent to AI 0
+Binary 1 · Withheld 3
+History was not reviewed.
+Findings reflect the scanned evidence. Review coverage does not certify publication readiness.
+
+[1] Possible private endpoint
+    Advisory: Verify whether this infrastructure reference is intentional.
+    compose.yaml:4
+    Local scan
+    Set the named environment variable before running Compose.
+    Proposed fix available.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[2] Configured personal identifier
+    Review required: A value from the local privacy profile matched.
+    install.sh:1
+    Local scan
+    Review the reference and confirm its intended scope.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[3] Personal home path
+    Advisory: An absolute home directory may depend on the original machine.
+    install.sh:1
+    Local scan
+    Use the current user's HOME directory.
+    Proposed fix available.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[4] Configured personal identifier
+    Review required: A value from the local privacy profile matched.
+    person.txt:1
+    Local scan
+    Review the reference and confirm its intended scope.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[5] Missing README.md
+    Review required: No matching project-level document is tracked.
+    README.md
+    Local scan
+    Create an evidence-based starter document.
+    Proposed fix available.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[6] Missing AGENTS.md
+    Advisory: No matching project-level document is tracked.
+    AGENTS.md
+    Local scan
+    Create an evidence-based starter document.
+    Proposed fix available.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[7] License not detected
+    Advisory: No conventional root license file was found.
+    Local scan
+    The maintainers must decide whether and how to license distribution.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[8] No root ignore file
+    Advisory: An ignore rule can prevent common local credential files from being added.
+    .gitignore
+    Local scan
+    Proposed fix available.
+Enter a finding number to inspect or approve its fix.
+
+Available actions
+
+  [V]  Save and exit
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Word-level preview of a writing fix ===
+[1mProposed remediation · Clarify the test procedure[0m
+
+[1mdiff --git a/setup.md b/setup.md[0m
+[1m--- a/setup.md[0m
+[1m+++ b/setup.md[0m
+[36m@@ -1 +1 @@[0m
+[31m-[1;4mSometimes[0m[31m [1;4mcommence testing with [0m[31mnpm test.[0m
+[32m+[1;4mRun[0m[32m [1;4m`[0m[32mnpm test[1;4m`[0m[32m.[0m
+
+Diff style: Word
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Proposed AGENTS.md ===
+[1mProposed remediation · Create AGENTS.md[0m
+
+[1mdiff --git a/AGENTS.md b/AGENTS.md[0m
+[2mnew file mode 100644[0m
+[1m--- /dev/null[0m
+[1m+++ b/AGENTS.md[0m
+[36m@@ -0,0 +1,3 @@[0m
+[32m+# Repository guidance[0m
+[32m+[0m
+[32m+Inspect package.json before changing commands.[0m
+
+Diff style: Word
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Proposed README.md ===
+[1mProposed remediation · Create README.md[0m
+
+[1mdiff --git a/README.md b/README.md[0m
+[2mnew file mode 100644[0m
+[1m--- /dev/null[0m
+[1m+++ b/README.md[0m
+[36m@@ -0,0 +1,3 @@[0m
+[32m+# Fixture service[0m
+[32m+[0m
+[32m+Run the package's test script with `npm test`.[0m
+
+Diff style: Word
+
+[1mAvailable actions[0m
+
+[1m  [W]  [0mToggle word highlighting
+[1m  [C]  [0mToggle color
+[1m  [B]  [0mReturn
+
+Selection [B]:
+
+=== Resume review with saved approval and AI disabled ===
+[1mRepository review[0m
+Profile: focused · Scope: current tracked working-tree files
+Working tree: Dirty
+Backend: Disabled (deterministic operations only) · Writing standard: ASD-STE100 principles
+Saved results. No new AI request was made.
+Formal writing compliance: not evaluated.
+
+3 findings · 2 fixes available
+Tracked 8 · Locally scanned 7 · Sent to AI 3
+Binary 1 · Withheld 3
+History was not reviewed.
+[2mFindings reflect the scanned evidence. Review coverage does not certify publication readiness.[0m
+
+[1;32m[1] [0m[1mCreate README.md[0m
+[36m    Advisory: [0mThe package manifest defines a test script.
+    [2mREADME.md[0m
+    [2mAI-assisted review[0m
+    Create the document.
+    Proposed fix available.
+
+[2m───────────────────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1m[2] [0m[1mCreate AGENTS.md[0m
+[36m    Advisory: [0mThe package manifest defines a test script.
+    [2mAGENTS.md[0m
+    [2mAI-assisted review[0m
+    Create the document.
+    [2mSkipped.[0m
+
+[2m───────────────────────────────────────────────────────────────────────────────────────────────────[0m
+
+[1m[3] [0m[1mClarify the test procedure[0m
+[36m    Advisory: [0mUse a direct instruction for the observed test command.
+    [2msetup.md[0m
+    [2mAI-assisted review[0m
+    Clarify the procedure.
+    Proposed fix available.
+Enter a finding number to inspect or approve its fix.
+
+[1mAvailable actions[0m
+
+[1m  [A]  [0mReview and apply approved fixes
+[1m  [V]  [0mSave and exit
+[1m  [Q]  [0mCancel
+
+Selection [Q]:
+
+=== Selected fixes applied and verified ===
+Repository fixes applied
+The index was preserved. Verified file content matches the approved fixes.
+
+Available actions
+
+  [C]  Open Git Smart commit planning
+  [B]  Return to findings
+
+Selection [B]:
+
+=== Interactive commit planning after remediation ===
+Proposed commit plan
+1 logical change group
+
+[1] fix(batch): apply change 1
+    README.md (new)
+
+Plan summary
+
+  Eligible commits  1
+  Requires review   0
+  Blocked           0
+Enter a group number to inspect it.
+
+Available actions
+
+  [A]  Execute eligible commits (1)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [V]  Save and exit
+  [Q]  Cancel
+
+Selection [Q]:

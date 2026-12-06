@@ -79,3 +79,26 @@ navigation_style = "screen"
 style = "standard"  # standard, word
 color = "auto"      # auto, always, never
 renderer = "auto"   # auto, builtin, external
+
+[review]
+profile = "general"
+backend = "inherit"  # Inherit the general backend or select disabled.
+reasoning_effort = "medium"
+history = false
+file_limit = 2000
+file_bytes = 65536
+history_limit = 100
+exclude = []
+
+[review.documentation]
+writing_standard = "asd-ste100"
+writing_review = true
+# instructions_file = "/absolute/path/to/writing.md"
+
+[review.privacy]
+usernames = []
+hostnames = []
+paths = []
+ip_addresses = []
+email_addresses = []
+exceptions = []

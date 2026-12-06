@@ -10,8 +10,8 @@
 **AI-assisted staging, committing, and publishing.**
 
 Use `git sa` to stage related files or hunks, `git sc` to write a Conventional
-Commit message for staged changes, or `git sm` to plan a series of commits and
-optionally publish them. Interactive approval is the default.
+Commit message, and `git sm` to plan and optionally publish commits. Use
+`git sr` to review tracked repository content and apply selected repairs. Interactive approval is the default.
 
 ## Install
 
@@ -22,7 +22,7 @@ cd ~/git/git-smart
 ./install.sh
 ```
 
-The installer links `git-smart-add`, `git-smart-commit`, and `git-smart-batch` into `~/.local/bin`, registers the global aliases `sa`, `sc`, `smart-add`, `smart-commit`, `smart`, and `sm`, and creates the user configuration if it is absent. The links point to this checkout. Keep it at the same location. The installer stops if a destination link or global alias conflicts with an existing one.
+The installer links `git-smart-add`, `git-smart-commit`, `git-smart-batch`, and `git-smart-review` into `~/.local/bin`, registers the global aliases `sa`, `sc`, `smart-add`, `smart-commit`, `smart`, `sm`, `smart-review`, and `sr`, and creates the user configuration if it is absent. The links point to this checkout. Keep it at the same location. The installer stops if a destination link or global alias conflicts with an existing one.
 
 On a fresh install, choose a backend and optionally choose Classic output.
 The installer selects one detected CLI automatically when it is the only choice.
@@ -80,6 +80,129 @@ current directory. Git Smart omits matching staged, unstaged, and untracked
 changes from analysis and leaves existing index entries in place. Check the
 index before a later commit because previously staged files are still staged
 and can be included by `git sc`.
+
+## Review a repository
+
+Use `git sr` on a clean or dirty worktree. By default, it scans current
+versions of tracked files, including tracked files that match ignore rules.
+Use `--committed` to inspect the tracked tree at HEAD. Remediation is
+available only for working-tree review.
+
+```sh
+git sr
+git sr --privacy --portability
+git sr --docs --writing-standard asd-ste100
+git sr --public-ready --history
+git sr --public-ready --backend disabled
+git sr --dry-run --json
+git sr --fix
+```
+
+General review covers privacy, portability, documentation, and repository
+hygiene. Public-release review also checks for a conventional license file
+and common distribution issues. Combine focused flags to restrict the
+review. Git Smart reports scanned and omitted files. Findings and coverage
+do not certify readiness for publication.
+
+### Inspect and apply fixes
+
+Enter a finding number to open its details. Use **[D]** to inspect the diff,
+**[A]** to approve the fix, **[E]** to edit its replacement, or **[S]** to
+skip it. After editing, review and approve the new patch. From the findings
+screen, select **Review and apply approved fixes** and confirm the working
+tree write. `--fix` still requires approval. You can inspect the combined
+diff before writing.
+
+Git Smart uses the existing colored diff viewer and configured pager. It
+validates the original file content, rejects overlapping proposals or
+unsafe paths, and verifies the applied file content. The apply operation
+does not stage, commit, or publish. Select **Open Git Smart commit planning**
+after a successful application to start interactive batch review with
+publication disabled.
+
+With sufficient evidence, AI review can propose complete README and
+AGENTS.md files and update existing documents or project settings. The
+deterministic review can propose evidence-based starter documents,
+portable shell home paths, Compose endpoint configuration, and an ignore
+file where applicable. These are proposals. Review the actual patch and
+run project verification separately. No review runs repository tests,
+scripts, or services automatically.
+
+### Local privacy and historical scope
+
+Configure identifiers in trusted user configuration. Git Smart compares
+them locally and withholds matching file content from the AI request.
+
+```toml
+[review.privacy]
+usernames = ["example-user"]
+hostnames = ["example-workstation"]
+paths = ["/home/example-user/"]
+ip_addresses = ["192.0.2.10"]
+email_addresses = ["user@example.test"]
+```
+
+The review also checks common patterns for keys and tokens, sensitive
+filenames, personal home paths, contact addresses, internal domains, and
+private IPv4 endpoints. Hosts and contact addresses are contextual findings.
+Attribution is preserved. The scan can miss sensitive information, including
+values outside its profile and heuristics.
+
+In a finding, **[X]** saves a repository exception and **[G]** saves a
+global exception for the same exact occurrence. Exception fingerprints
+include the file, category, line, and value. Inspect or remove them in
+`review.privacy.exceptions` with `git sm config`. Exceptions affect findings.
+They cannot authorize AI transmission or suppress credential detection.
+
+`--history` scans bounded path/blob pairs in commits reachable from local
+refs. It reports commit IDs and paths. It does not fetch history or supply
+historical file contents to AI. Shallow clones and scan budgets limit
+coverage. Rotate or revoke any exposed credential. Removing files from the
+current tree leaves older copies in commits, clones, and forks. The command
+does not rewrite history or publish changes.
+
+### Backend and writing preferences
+
+Repository review inherits the configured backend and supports Codex CLI,
+Claude Code CLI, Ollama, and OpenAI-compatible endpoints such as LiteLLM.
+Use `--backend`, `--model`, or `--effort` to override review preferences.
+`disabled` and `none` are equivalent. Disabled review uses local checks and
+deterministic fixes, with no backend initialization or inference. Other
+commands that need AI to produce a new plan or message explain this limit.
+A dry run can use the selected backend.
+
+```sh
+git sm config set review.backend disabled
+git sm config set review.documentation.writing_standard asd-ste100
+git sm config set review.documentation.writing_standard project
+git sm config reset review.documentation.writing_standard
+```
+
+The default writing preference uses [ASD-STE100 principles](https://www.asd-ste100.org/about_STE.html).
+Select `plain` for plain technical English or `project` to preserve the
+current project style. Use `--no-writing-review` to omit style-only findings.
+Git Smart does not perform formal ASD-STE100 compliance validation. Set
+`review.documentation.instructions_file` to a trusted absolute local file
+for optional writing guidance. Git Smart checks that file before supplying
+it with sanitized project evidence. Files with detected private content,
+large files, and unsupported content stay out of the request.
+
+### Save and resume a repository review
+
+Choose **[V] Save and exit** to keep findings, proposals, skips, and
+approvals in the worktree's private Git metadata. Use `git sr --session-status`
+to validate the saved review, `git sr --resume` to open it, or
+`git sr --clear-session` to remove it. Saved scope and writing preferences
+are reused. Resume works with `--backend disabled` and makes no new AI
+request. If target content changes, start a fresh review. An interrupted
+application checkpoint records the proposed result so you can verify which
+files changed. Uncertain remaining fixes require fresh review.
+
+Configure review limits, profiles, privacy identifiers, and writing
+preferences under **Repository review** in `git sm config`. See
+[config.example.toml](config.example.toml).
+
+[Repository review terminal walkthrough](docs/repository-review-capture.txt) · [ANSI capture](docs/repository-review-capture.ansi)
 
 ### Review a staging group
 

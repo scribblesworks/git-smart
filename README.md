@@ -158,6 +158,38 @@ processed locally. A sensitive staged diff or a sensitive commit subject can
 block the planning request. Use only trusted providers and review what you
 authorize with `--allow-sensitive`.
 
+### Rejected plans
+
+Git Smart gives the model request-scoped unit IDs such as `U001`. It keeps
+the internal Git fingerprints for execution and checks every returned
+reference. Small requests also constrain unit IDs in the provider schema.
+Excluded or sensitive units stay out of the model's input. If the complete
+eligible context exceeds the size limit, Git Smart stops before sending it.
+
+Git Smart collapses repeated copies of the same unit within one group.
+Other semantic validation failures can trigger a targeted correction that
+sends the rejected plan, diagnostic codes, and valid IDs to the same backend.
+It does not resend the repository diff. The corrected plan must preserve
+valid groups and pass the same validation. A missing required field or a
+malformed response stops planning. No group can execute while the plan is
+invalid.
+
+The default is two correction requests per plan. Set
+`[smart].plan_repair_attempts` to a value from 0 to 5, or override it with
+`--repair-attempts N`. Zero disables model repair. Each correction is a
+separate AI request. Backend transport retries still apply independently.
+When repair stops in an interactive batch, select `R` to start a fresh plan,
+`S` to run single-group smart add with the same exclusions and ordinary
+approval, or `Q` to cancel.
+
+Use `git smart --dry-run --debug --diagnostics` to emit sanitized JSON trace
+records to stderr. These contain the schema version, context size, supplied
+unit IDs, group counts, and validation and repair codes. The trace excludes
+raw model output, prompts, patches, paths, credentials, and repository
+fingerprints. Git Smart creates no diagnostic files. To keep a copy, redirect
+stderr to a file you control and delete that file when finished. Treat any
+other operational output in the same stream as local repository information.
+
 ### Validation and recovery
 
 The batch matches remaining hunks against each fresh Git diff by file and
@@ -219,6 +251,7 @@ the approval workflow when a terminal is available.
 [smart]
 mode = "interactive"  # or "auto"
 # max_commits = 3
+plan_repair_attempts = 2
 # backend = "openai_compatible"
 
 [smart.push]
@@ -296,6 +329,8 @@ use the standard request format.
 | `--amend` | Commit | Explicitly amend HEAD. |
 | `--auto`, `--interactive` | Batch | Select automatic execution or interactive batch approval. |
 | `--max-commits N` | Batch | Set a maximum number of commits in this run. |
+| `--repair-attempts N` | Batch | Set the correction request limit from 0 to 5. |
+| `--diagnostics` | Batch | Emit sanitized validation trace records to stderr. |
 | `--push`, `--no-push` | Batch | Enable or disable publication. |
 | `--remote NAME` | Batch | Override the publication remote. |
 | `--include-existing-commits` | Batch | Permit automatic publication of existing unpublished commits. |

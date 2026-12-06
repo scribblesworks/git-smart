@@ -26,6 +26,7 @@ response_format = "json_object"
 [smart]
 mode = "interactive"
 # max_commits = 3
+plan_repair_attempts = 2
 # backend = "openai_compatible"
 
 [smart.push]

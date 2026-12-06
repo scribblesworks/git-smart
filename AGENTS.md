@@ -18,6 +18,7 @@
 - Keep working-tree files intact during staging. Preserve existing staged changes and reject stale plans.
 - Use native Git commit behavior for hooks, signing, and authorship. Require an explicit amend request.
 - Publish only from the batch command when explicitly enabled by a flag or trusted user configuration. Use one verified branch refspec and honor native pre-push hooks. Never force push or publish after batch safety failures.
+- Give the model compact request-scoped unit IDs and keep Git fingerprints in the application. Validate every corrected plan before staging. Keep semantic repair bounded and preserve valid groups through repair.
 - Reconcile remaining batch units against each fresh index and working tree. Stop when matching is ambiguous or the approved patch, commit tree, or branch changes unexpectedly.
 
 ## Development and testing

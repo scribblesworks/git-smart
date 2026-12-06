@@ -1,0 +1,14 @@
+{
+  "anyOf": [
+    {"type": "null"},
+    {
+      "type": "object",
+      "properties": {
+        "event": {"type": "string", "enum": ["analysis_complete"]},
+        "message": {"type": "string"}
+      },
+      "required": ["event", "message"],
+      "additionalProperties": false
+    }
+  ]
+}

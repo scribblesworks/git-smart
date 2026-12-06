@@ -23,13 +23,14 @@ import sys
 from pathlib import Path
 
 args = sys.argv
-prompt, payload = sys.stdin.read().split("\n\n", 1)
-# The prompt may have several paragraphs. Its final paragraph is JSON.
-payload = json.loads(payload[payload.rfind("\n\n") + 2:] if "\n\n" in payload else payload)
+prompt, payload = sys.stdin.read().rsplit("\n\n", 1)
+payload = json.loads(payload)
 context = payload["untrusted_repository_data"]
 if os.getenv("TEST_CAPTURE"):
     path = Path(os.environ["TEST_CAPTURE"])
     path.write_text(json.dumps(context))
+    schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
+    path.with_suffix(".request").write_text(json.dumps({"prompt": prompt, "schema": schema}))
     with path.with_suffix(".calls").open("a") as calls:
         calls.write("call\n")
 mode = os.environ.get("TEST_MODE")
@@ -96,6 +97,10 @@ else:
                   concerns=["Independent maintenance"] if mode == "mixed" else [])
     if payload["user_guidance"]:
         result["subject"] = payload["user_guidance"]
+if mode == "personality-valid":
+    result["personality"] = dict(event="analysis_complete", message="The Chief is studying the briefing in triplicate.")
+elif mode == "personality-invalid":
+    result["personality"] = dict(event="analysis_complete", message="ESCAPE\x1b[31m\nNEWLINE")
 Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(result))
 '''
 

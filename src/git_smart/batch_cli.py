@@ -215,7 +215,7 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             item.update(status="skipped", reason="; ".join(reasons))
             continue
         try:
-            if not args.json:
+            if not args.json and not args.presentation.silent:
                 print(f"[{number}/{len(selected)}] {ui.clean(group.message.splitlines()[0])}", flush=True)
             phase = "repository_state"
             current = staging.StagePlan.capture(repo, limit, snapshot.excluded)
@@ -242,7 +242,7 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
             # Exact match against the index produced by the approved patches
             # binds the provisional message to these actual staged changes.
             batch.reconcile(remaining, staging.StagePlan.capture(repo, limit, snapshot.excluded))
-            if not args.json and group.units:
+            if not args.json and not args.presentation.silent and group.units:
                 print(f"  Staged {len(group.units)} unit(s).")
             proposed = regenerate(staged) if prepared.transformed else group.message
             new_head, message = commit.execute(
@@ -307,6 +307,8 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
     maximum = args.max_commits if args.max_commits is not None else limit_commits
     excluded = tuple(dict.fromkeys(local_paths(repo, args.exclude)))
     context_limit = config[2]
+    if auto and execute:
+        args.presentation.remark("automatic_start")
     while True:
         branch = repo.git("symbolic-ref", "-q", "HEAD", check=False)
         snapshot = staging.StagePlan.capture(repo, context_limit, excluded)
@@ -361,12 +363,26 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             "withheld": withheld, "warnings": warnings,
         }
         if not args.json:
-            show_plan(groups, snapshot, visible, withheld, args.verbose or args.debug)
+            if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
+                show_plan(groups, snapshot, visible, withheld, args.verbose or args.debug)
+            else:
+                for group in groups:
+                    if group.warnings:
+                        print(f"Group {group.id}")
+                        show_warnings(group)
             for item in warnings:
                 print(ui.color(item["explanation"], 33))
                 if item["code"] == "excluded-index":
                     for path in item["units"]:
                         print(f"  {path!r}")
+        if groups:
+            args.presentation.remark("analysis_complete")
+        if withheld and not staged_exclusions:
+            args.presentation.remark("sensitive")
+        elif not staged_exclusions and any(group.review for group in groups):
+            args.presentation.remark("warning")
+        elif excluded_paths and not staged_exclusions:
+            args.presentation.remark("excluded")
         selected, approvals = groups, set()
         if execute and interactive and groups:
             selected, approvals = approve(repo, groups, snapshot)
@@ -376,6 +392,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
                 data.update(status="cancelled")
                 if args.json:
                     print(json.dumps(data))
+                else:
+                    print("Batch cancelled.")
+                args.presentation.remark("cancelled")
                 return 130
         break
 
@@ -404,6 +423,9 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             print(json.dumps(data))
         elif push:
             show_publication(info)
+        elif code == 1:
+            print("No eligible changes to stage or commit.")
+            args.presentation.remark("nothing")
         return code
 
     data["status"] = "complete"
@@ -429,7 +451,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             if paths:
                 print(f"{label}: " + ", ".join(repr(path) for path in sorted(paths)))
         if data.get("error"):
-            print("Error: " + data["error"], file=sys.stderr)
+            print("Error: " + data["error"], file=sys.stderr, flush=True)
     if push:
         if code or withheld or (snapshot.staged and not done):
             info.update(status="blocked", reason="Batch safety checks, interrupted work, or unresolved index prevented publication.")
@@ -446,4 +468,14 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             show_publication(info)
     if args.json:
         print(json.dumps(data))
+    elif code == 130:
+        args.presentation.remark("cancelled")
+    elif code == 3:
+        args.presentation.remark("push_failure")
+    elif code == 2 and any(item["category"] == "patch_validation" for item in warnings):
+        args.presentation.remark("patch_failure")
+    elif code == 0 and push and info["status"] == "pushed":
+        args.presentation.remark("push_success")
+    elif code == 0 and done and len(done) == len(groups):
+        args.presentation.remark("batch_success")
     return code

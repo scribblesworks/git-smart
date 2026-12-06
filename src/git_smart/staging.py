@@ -212,13 +212,16 @@ def stage(repo, plan, ids, limit, *, capture_result=False):
         if plan.index is not None:
             index.write_bytes(plan.index)
         if patch:
-            repo.git("apply", "--cached", "--check", "--unidiff-zero",
-                     "--whitespace=nowarn", "-", data=patch, index=index)
-            repo.git("apply", "--cached", "--unidiff-zero",
-                     "--whitespace=nowarn", "-", data=patch, index=index)
-        if patch:
-            repo.git("apply", "--cached", "--reverse", "--check", "--unidiff-zero",
-                     "--whitespace=nowarn", "-", data=patch, index=index)
+            try:
+                repo.git("apply", "--cached", "--check", "--unidiff-zero",
+                         "--whitespace=nowarn", "-", data=patch, index=index)
+                repo.git("apply", "--cached", "--unidiff-zero",
+                         "--whitespace=nowarn", "-", data=patch, index=index)
+                repo.git("apply", "--cached", "--reverse", "--check", "--unidiff-zero",
+                         "--whitespace=nowarn", "-", data=patch, index=index)
+            except SmartError as exc:
+                raise SmartError("Staging patch validation failed. No changes were staged.",
+                                 code="invalid-patch", category="patch_validation") from exc
         for unit in units:
             if unit.kind == "new":
                 repo.git("-c", "core.splitIndex=false", "add", "--", unit.path, index=index)

@@ -5,16 +5,33 @@ import tomllib
 from pathlib import Path
 
 from .git import SmartError
+from .personality import MODES, SOURCES
 
 
 def config_path():
     return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "git-smart/config.toml"
 
 
+def read_config():
+    path = config_path()
+    return tomllib.loads(path.read_text()) if path.exists() else {}
+
+
+def personality_settings(override):
+    try:
+        config = read_config().get("ui", {})
+        mode = config.get("personality", "agent86")
+        source = config.get("personality_source", "hybrid")
+    except (OSError, ValueError, AttributeError):
+        mode, source = "agent86", "hybrid"
+    return override or (mode if mode in MODES else "agent86"), (
+        source if source in SOURCES else "hybrid"
+    )
+
+
 def settings(action, args):
     try:
-        path = config_path()
-        config = tomllib.loads(path.read_text()) if path.exists() else {}
+        config = read_config()
         general = config.get("general", {})
         command = config.get("smart" if action == "batch" else f"smart_{action}", {})
         name = (args.backend or os.getenv("GIT_SMART_BACKEND")
@@ -34,8 +51,7 @@ def settings(action, args):
 
 def batch_settings():
     try:
-        path = config_path()
-        config = tomllib.loads(path.read_text()) if path.exists() else {}
+        config = read_config()
         options = config.get("smart", {})
         mode = options.get("mode", "interactive")
         publish = options.get("push", {})

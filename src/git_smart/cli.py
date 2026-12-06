@@ -5,13 +5,15 @@ import json
 import os
 import sys
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 from . import batch, batch_cli, commit, staging, ui
 from .backends import backend
-from .config import batch_settings, settings
+from .config import batch_settings, personality_settings, settings
 from .git import Repo, SmartError, decode
 from .models import validate
+from .personality import MODES, Personality
 from .safety import check_context
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +33,10 @@ def parser(action):
                              help="execute the recommended action if there are no warnings")
     options.add_argument("--backend", choices=["codex", "openai_compatible"])
     options.add_argument("--model")
+    presentation = options.add_mutually_exclusive_group()
+    presentation.add_argument("--personality", choices=MODES, help="set the terminal personality")
+    presentation.add_argument("-q", "--quiet", action="store_const", const="silent",
+                              dest="personality", help="show essential terminal output")
     options.add_argument("--allow-sensitive", action="store_true",
                          help="authorize sending input flagged as sensitive")
     if action == "batch":
@@ -59,17 +65,19 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *, s
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
     subject = {"add": "working tree and index", "commit": "staged changes",
                "batch": "working tree and preparing commit plan"}[action]
-    print(f"Analyzing {subject} ({name})…",
-          file=sys.stderr, flush=True)
+    if not args.presentation.silent or args.verbose or args.debug:
+        print(f"Analyzing {subject} ({name})…", file=sys.stderr, flush=True)
     if args.verbose or args.debug:
         print(f"Context: {len(payload.encode())} bytes, {len(set(paths))} paths.",
               file=sys.stderr)
     if args.debug:
         print(f"Configured context limit: {limit} bytes.", file=sys.stderr)
     provider = backend(name, options)
+    response_schema, instruction = args.presentation.request(schema, instruction)
     while True:
         try:
-            result = provider.analyze(instruction + "\n\n" + payload, schema)
+            raw = provider.analyze(instruction + "\n\n" + payload, response_schema)
+            result = args.presentation.separate(raw)
             validate(result, schema)
             return result
         except SmartError as exc:
@@ -160,6 +168,7 @@ def smart_add(repo, args, config, interactive):
         plan = staging.StagePlan.capture(repo, limit, excluded)
         if not plan.units:
             report(args, {"status": "empty"}, "No unstaged changes to analyze.")
+            args.presentation.remark("nothing")
             return 1
         paths = [*plan.staged_paths, *(unit.path for unit in plan.units)]
         result = analyze("add", args, config, plan.context(seeds), paths, interactive,
@@ -173,9 +182,16 @@ def smart_add(repo, args, config, interactive):
         if ambiguous:
             warnings.append("Some units may contain adjacent, inseparable changes. Review whole units or use git add -p manually.")
         if not args.json:
-            show_groups(plan, groups, recommended, seeds, args.all)
+            if not (args.presentation.silent and args.yes and not args.dry_run):
+                show_groups(plan, groups, recommended, seeds, args.all)
             for warning in warnings:
                 print(ui.color("Warning: " + ui.clean(warning), 33))
+        if groups:
+            args.presentation.remark("analysis_complete")
+        if result["staged_unrelated"]:
+            args.presentation.remark("unrelated")
+        elif warnings:
+            args.presentation.remark("warning")
         data = {"status": "analysis", "analysis": result, "warnings": warnings,
                 "starting_paths": seeds, "staged_paths": plan.staged_paths,
                 "units": [{"id": u.id, "path": u.path, "kind": u.kind} for u in plan.units]}
@@ -223,6 +239,7 @@ def smart_add(repo, args, config, interactive):
                 if ui.ask("Stage these units? [y/N]: ", "n").lower() == "y":
                     break
             if answer == "q":
+                args.presentation.remark("cancelled")
                 return 130
             if answer == "r":
                 continue
@@ -234,13 +251,15 @@ def smart_add(repo, args, config, interactive):
         partial = sum(count for path, count in selected.items() if count != totals[path])
         report(args, data, ui.color(f"Staged {len(chosen)} unit(s).", 32)
                + f" {full} full file(s), {partial} partial hunk(s).")
+        args.presentation.remark("partial_stage" if partial else "stage_success")
         return 0
 
 
-def show_commit_output(result):
-    for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
-        if output:
-            print(ui.clean(decode(output)), file=stream, end="")
+def show_commit_output(result, *, silent=False):
+    if result.stdout and (not silent or result.returncode):
+        print(ui.clean(decode(result.stdout)), end="")
+    if result.stderr:
+        print(ui.clean(decode(result.stderr)), file=sys.stderr, end="")
 
 
 def smart_commit(repo, args, config, interactive):
@@ -249,6 +268,7 @@ def smart_commit(repo, args, config, interactive):
         plan = commit.CommitPlan.capture(repo, args.amend)
         if not plan.diff and not args.amend:
             report(args, {"status": "empty"}, "Nothing is staged. Use git sa or git add.")
+            args.presentation.remark("nothing")
             return 1
         response = analyze("commit", args, config, plan.context(repo), plan.paths,
                            interactive, guidance)
@@ -259,9 +279,15 @@ def smart_commit(repo, args, config, interactive):
         data = {"status": "analysis", "message": proposed, "analysis": response,
                 "warnings": warnings}
         if not args.json:
-            print(f"\nProposed commit message\n\n{proposed}")
+            if not (args.presentation.silent and args.yes and not args.dry_run):
+                print(f"\nProposed commit message\n\n{proposed}")
             for warning in warnings:
                 print(ui.color("Warning: " + ui.clean(warning), 33))
+        args.presentation.remark("analysis_complete")
+        if response["concerns"]:
+            args.presentation.remark("unrelated")
+        elif warnings:
+            args.presentation.remark("warning")
         if args.dry_run or not (interactive or args.yes):
             if args.json:
                 print(json.dumps(data))
@@ -274,6 +300,7 @@ def smart_commit(repo, args, config, interactive):
                 answer = ui.ask(f"{commit_option}  [E] Edit  [R] Regenerate  [D] Diff  [Q] Cancel: ",
                                 "q" if warnings else "y").lower()
                 if answer == "q":
+                    args.presentation.remark("cancelled")
                     return 130
                 if answer == "r":
                     guidance = ui.ask("Additional guidance (optional): ")
@@ -287,10 +314,11 @@ def smart_commit(repo, args, config, interactive):
                     break
             if answer == "r":
                 continue
-        head, actual = commit.execute(repo, plan, proposed,
-                                      output=None if args.json else show_commit_output)
+        output = None if args.json else partial(show_commit_output, silent=args.presentation.silent)
+        head, actual = commit.execute(repo, plan, proposed, output=output)
         data.update(status="committed", commit=head, message=actual)
         report(args, data, ui.color(f"Commit confirmed: {head[:12]}", 32))
+        args.presentation.remark("commit_success")
         return 0
 
 
@@ -302,19 +330,22 @@ def main(action):
     if action == "batch":
         if args.max_commits is not None and args.max_commits < 1:
             options.error("--max-commits requires a positive integer")
-    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
-                   and not (args.json or getattr(args, "yes", False) or args.dry_run))
+    terminal = sys.stdin.isatty() and sys.stdout.isatty() and not args.json
+    interactive = terminal and not (getattr(args, "yes", False) or args.dry_run)
+    args.presentation = Personality(*personality_settings(args.personality), terminal=terminal)
     try:
         config = settings(action, args)
         if action == "batch":
             return batch_cli.run(Repo(), args, config, interactive, analyze=analyze,
-                                 local_paths=local_paths, show_commit_output=show_commit_output,
+                                 local_paths=local_paths,
+                                 show_commit_output=partial(show_commit_output, silent=args.presentation.silent),
                                  defaults=batch_settings())
         return {"add": smart_add, "commit": smart_commit}[action](
             Repo(), args, config, interactive
         )
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
+        args.presentation.remark("cancelled")
         return 130
     except (SmartError, OSError) as exc:
         error = str(exc) if isinstance(exc, SmartError) else "A required file or executable could not be accessed."
@@ -326,5 +357,9 @@ def main(action):
                     getattr(exc, "category", "repository_state"), error,
                 )]
             print(json.dumps(data))
-        print(f"Error: {error}", file=sys.stderr)
+        print(f"Error: {error}", file=sys.stderr, flush=True)
+        event = {"backend_errors": "backend_failure", "patch_validation": "patch_failure",
+                 "sensitive_content": "sensitive"}.get(getattr(exc, "category", ""))
+        if event:
+            args.presentation.remark(event)
         return 2

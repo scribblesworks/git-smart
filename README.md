@@ -85,32 +85,56 @@ and can be included by `git sc`.
 
 Smart add collects staged changes, unstaged tracked patches, and untracked files that Git does not ignore. With staged changes present, it asks the model to find complementary work. Starting paths are relative to the current directory. They guide the analysis and can lead to recommendations outside those paths.
 
-Example from a temporary repository with a mocked backend:
+In this example, `auth.py` contains two independent edits. Git Smart recommends staging only the session change.
 
 ```text
-Analyzing working tree and index (codex)…
+Proposed staging groups
 2 logical change groups
 
 [1] Add session retention (recommended)
-  ~ 'auth.py' (1 of 2 hunks)
-  Keep the session available after token refresh.
+    auth.py (1 of 2 hunks)
+    Keep the session available after token refresh.
 
 [2] Adjust diagnostics
 
-Number selects  [D] Diff  [H] Hunks  [R] Reanalyze  [Q] Cancel [recommended]: 1
-Selected units:
-  'auth.py' (hunk)
-Stage these units? [y/N]: y
-Staged 1 unit(s). 0 full file(s), 1 partial hunk(s).
+Enter a group number to stage it after confirmation.
+
+Available actions
+
+  [D]  Inspect diff
+  [H]  Select hunks
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
 ```
 
-Select a group by number. Press Enter to cancel. Use `D` to preview the selection and `H` to review or toggle individual units. In the unit menu, enter a number to toggle a unit or `D number` to inspect it. Use `R` to read current changes and request a new analysis. Only the approved selection is staged.
+Enter `1` to open the confirmation screen.
+
+```text
+Selected units
+  auth.py (hunk)
+
+Stage these units? [y/N]:
+```
+
+Enter `y` to stage the hunk. Git Smart reports the result in the normal terminal buffer.
+
+```text
+Staged 1 unit. 0 full files, 1 partial hunk.
+```
+
+Use `D` from the group screen to preview the current selection before staging.
+Use `H` to refine that selection. In the hunk screen, enter a number to toggle
+a unit or `D number` to inspect it. Press Enter there to apply your selection
+and open the staging confirmation. At the main group screen, Enter cancels.
+Use `R` to analyze the current changes again.
 
 Git Smart uses zero-context Git hunks to separate edits that have unchanged lines between them. Adjacent or overlapping edits can form one hunk. If the model flags a mixed hunk, you can select the whole hunk, leave it unstaged, or cancel and use `git add -p` for manual review. Git Smart handles binary changes, deletions, mode changes, symlinks, and untracked files as whole-file units. A rename can appear as a deletion and an addition. Review both sides before staging.
 
 ### Review a commit message
 
-Smart commit uses the staged patch and up to 12 recent commit subjects. Use `E` to edit in the configured Git editor, `R` to regenerate with optional guidance, and `D` to review the staged diff. When warnings are present, use `C` to continue explicitly. A failed Git state check always requires a new analysis.
+Run `git sc` to review a message based on the staged patch and up to 12 recent commit subjects. In this example, the diagnostics hunk is still unstaged. Use `E` to edit in the configured Git editor, `R` to regenerate with optional guidance, and `D` to review the staged diff.
 
 ```text
 Proposed commit message
@@ -129,6 +153,8 @@ Available actions
 
 Selection [Q]:
 ```
+
+Enter `y` to commit, or press Enter to cancel. When warnings are present, the menu offers `C` to continue explicitly. A failed Git state check requires a new analysis.
 
 The command uses native Git commit behavior for authorship, hooks, and signing. The generated message supplies the commit text, so Git's template is skipped. `--amend` compares the index with the previous commit's parent and warns if a local remote-tracking ref contains HEAD. Remote-tracking refs reflect the last fetch. Git Smart does not contact Git remotes.
 

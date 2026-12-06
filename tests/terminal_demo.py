@@ -39,7 +39,12 @@ def fixture():
     group("Inference gateway", "feat(gateway): connect the API gateway to local inference",
           ["gateway/README.md", "gateway/compose.yaml", ("gateway/config.yaml", "new")], depends=("G05",))
     group("Isolated worker", "feat(worker): add an isolated background worker",
-          ["worker/compose.yaml"], depends=("G05",))
+          ["worker/compose.yaml"], depends=("G05",), warnings=[batch.warning(
+              "worker-resources", "ADVISORY", "behavioral_risk",
+              "Background jobs share inference capacity with interactive requests.",
+              units=(f"unit-{len(units) + 1}",),
+              resolution="Check available capacity before enabling concurrent jobs.",
+          )])
     group("Media worker integration", "feat(media): queue automatic disc imports for the media worker",
           [("media/compose.yaml", "hunk")] * 6 + [
               f"media/config/hooks/hook-{index}.sh" for index in range(1, 7)

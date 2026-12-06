@@ -318,9 +318,7 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
                 view.plan(decisions, verbose=args.verbose or args.debug)
             else:
-                for group in groups:
-                    if group.warnings:
-                        view.detail(group, warnings_only=True)
+                view.warning_groups(decisions)
                 if warnings:
                     view.summary(decisions)
         if groups and not warnings and not any(group.warnings for group in groups):
@@ -401,14 +399,16 @@ def run(repo, args, config, interactive, *, analyze, local_paths, show_commit_ou
             items = [item for item in data["results"] if item["status"] == state]
             if items:
                 out.heading(label, blank=True)
-            for item in items:
+            for index, item in enumerate(items):
                 group = view.by_id[item["id"]]
-                out.text(group.description, prefix=f"  [{view.numbers[group.id]}] ", role="subject")
+                out.group_gap(index)
+                view.group_heading(group, blocked=state == "failed")
+                indent = " " * (view.number_width + 1)
                 if item.get("reason"):
-                    out.text(item["reason"].capitalize() + ".", prefix="      ")
-                view.group_warnings(group, indent="      ")
+                    out.text(item["reason"].capitalize() + ".", prefix=indent)
+                view.group_warnings(group, indent=indent)
                 if item.get("commit"):
-                    out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix="      ")
+                    out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix=indent)
         for key, label in (("excluded_changes", "Excluded changes"), ("ungrouped", "Ungrouped changes")):
             paths = {item["path"] if isinstance(item, dict) else item for item in data[key]}
             if paths:

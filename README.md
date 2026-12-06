@@ -95,6 +95,8 @@ Proposed staging groups
     auth.py (1 of 2 hunks)
     Keep the session available after token refresh.
 
+────────────────────────────────────────────────────────────
+
 [2] Adjust diagnostics
 
 Enter a group number to stage it after confirmation.
@@ -185,7 +187,7 @@ Group inspection and `--verbose` show the full list. Set
 override it with `--file-list-limit 8`. A rename can appear as a deletion
 and an addition because the planner works from Git's staging units.
 
-[Rendered eight-group plan](docs/terminal-demo.png) · [ANSI terminal capture](docs/terminal-demo.ansi)
+[Commit plan and warning review terminal captures](docs/group-layout-capture.txt) · [ANSI capture](docs/group-layout-capture.ansi)
 
 Reproduce the fixture in any terminal with `python3 tests/terminal_demo.py`.
 It needs no Git repository or AI request.

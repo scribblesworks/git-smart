@@ -90,7 +90,8 @@ def active_commit(activity, label, repo, plan, message, *, output=None):
             output(result)
 
 
-STYLES = {"heading": 1, "subject": 1, "key": 1, "file": 2, "dependency": 36,
+STYLES = {"heading": 1, "subject": 1, "key": 1, "file": 2,
+          "review_number": "1;33", "blocked_number": "1;31", "dependency": 36,
           "INFO": 36, "ADVISORY": 36, "REVIEW_REQUIRED": 33, "BLOCKING": 31, "success": 32}
 WARNING_LABELS = {
     "INFO": "Info", "ADVISORY": "Advisory", "REVIEW_REQUIRED": "Review required",
@@ -143,14 +144,33 @@ class Display:
             self.blank()
         self.text(value, role="heading")
 
+    def group_gap(self, index):
+        self.blank()
+        if index:
+            encoding = getattr(self.stream, "encoding", None) or sys.stdout.encoding or "ascii"
+            rule = "─"
+            try:
+                rule.encode(encoding)
+            except UnicodeEncodeError:
+                rule = "-"
+            if os.getenv("TERM") == "dumb":
+                rule = "-"
+            print(self.style(rule * self.width, "file"), file=self.stream)
+            self.blank()
+
+    def group_heading(self, number, subject, *, width=3, status=""):
+        prefix = f"{f'[{number}]':<{width}} "
+        role = {"review": "review_number", "blocked": "blocked_number"}.get(status, "key")
+        self.text(subject, prefix=prefix, indent=" " * len(prefix), role="subject", prefix_role=role)
+
     def raw(self, value):
         print(clean(value), file=self.stream)
 
     def warning(self, severity, explanation, *, indent="", resolution=""):
         prefix = indent + WARNING_LABELS[severity] + ": "
-        self.text(safe_path(explanation), prefix=prefix, prefix_role=severity)
+        self.text(safe_path(explanation), prefix=prefix, indent=indent + "  ", prefix_role=severity)
         if resolution:
-            self.text(safe_path(resolution), prefix=indent + "  ")
+            self.text(safe_path(resolution), prefix=indent + "  ", role="file")
 
     def actions(self, actions):
         if self.controls is not None:

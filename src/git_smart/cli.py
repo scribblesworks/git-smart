@@ -175,12 +175,14 @@ def show_groups(plan, groups, recommended, seeds, show_all, out=None):
     if plan.staged_paths:
         out.text(", ".join(ui.filename(path) for path in plan.staged_paths), prefix="Currently staged: ")
     numbers = {key: number for number, key in enumerate(groups, 1)}
+    number_width = len(f"[{len(groups)}]")
+    indent = " " * (number_width + 1)
     for number, group in enumerate(groups.values(), 1):
         selected = set(group["units"])
         counts = Counter(unit.path for unit in plan.units if unit.id in selected)
         marker = " (recommended)" if group["id"] == recommended else ""
-        out.blank()
-        out.text(group["description"] + marker, prefix=f"[{number}] ", role="subject", prefix_role="key")
+        out.group_gap(number - 1)
+        out.group_heading(number, group["description"] + marker, width=number_width)
         if marker or show_all:
             for path, count in counts.items():
                 outside = seeds and not any(
@@ -196,11 +198,11 @@ def show_groups(plan, groups, recommended, seeds, show_all, out=None):
                 else:
                     detail = " (full file)"
                 out.text(ui.filename(path) + detail + (" [outside starting paths]" if outside else ""),
-                         prefix="    ", role="file")
+                         prefix=indent, role="file")
             for dependency in group["depends_on"]:
                 out.text(f"[{numbers[dependency]}] {groups[dependency]['description']}",
-                         prefix="    Depends on ", role="dependency")
-            out.text(group["reasoning"], prefix="    ")
+                         prefix=indent + "Depends on ", role="dependency")
+            out.text(group["reasoning"], prefix=indent)
     out.blank()
 
 

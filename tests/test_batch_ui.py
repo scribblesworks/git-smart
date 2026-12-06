@@ -2,6 +2,7 @@ import io
 import json
 import re
 import unittest
+from unittest.mock import patch
 
 import terminal_demo
 import test_git_smart
@@ -25,7 +26,7 @@ class BatchLayoutTest(unittest.TestCase):
                 output, _ = self.render(width)
                 self.assertLessEqual(max(map(len, output.splitlines())), width)
                 self.assertIn("Proposed commit plan\n8 logical change groups\n\n[1]", output)
-                self.assertIn("    .gitignore\n    admin/compose.yaml\n\n[2]", output)
+                self.assertRegex(output, r"    \.gitignore\n    admin/compose.yaml\n\n[─-]+\n\n\[2\]")
                 self.assertIn("    media/compose.yaml (1 of 7 hunks)", output)
                 self.assertIn("    media/config/hooks/ (6 selected files)", output)
                 self.assertNotIn("hook-1.sh", output)
@@ -52,7 +53,19 @@ class BatchLayoutTest(unittest.TestCase):
         detail = view.out.stream.getvalue()
         for number in range(1, 7):
             self.assertIn(f"media/config/hooks/hook-{number}.sh", detail)
-        self.assertIn("Group [8]", detail)
+        self.assertIn("[8] ", detail)
+        self.assertNotIn("─", detail)
+
+    def test_group_rules_and_number_severity(self):
+        with patch.dict("os.environ", {"TERM": "xterm"}):
+            colored, _ = self.render(56, True)
+        rule = "\x1b[2m" + "─" * 56 + "\x1b[0m"
+        self.assertEqual(colored.count(rule), 7)
+        self.assertIn("\x1b[1;33m[8] \x1b[0m\x1b[1m", colored)
+        self.assertIn("\x1b[1m[1] \x1b[0m\x1b[1m", colored)
+        with patch.dict("os.environ", {"TERM": "dumb"}):
+            plain, _ = self.render(56)
+        self.assertEqual(plain.splitlines().count("-" * 56), 7)
 
     def test_filenames_warnings_and_singular_counts(self):
         self.assertEqual(ui.filename("normal/a.yaml"), "normal/a.yaml")

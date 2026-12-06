@@ -97,7 +97,7 @@ class ScreenTest(test_git_smart.GitFixture):
         self.assertEqual(viewport(initial).count("Proposed commit plan"), 1)
         session.send("2")
         group = session.read("Selection [B]:")
-        self.assertIn("Group [2]", viewport(group))
+        self.assertIn("[2] fix(batch): apply change 2", viewport(group))
         self.assertNotIn("Proposed commit plan", viewport(group))
         session.send("D")
         pager = session.read("(END)")
@@ -105,11 +105,11 @@ class ScreenTest(test_git_smart.GitFixture):
         self.assertIn("content for b", pager)
         session.send("q", newline=False)
         restored = session.read("Selection [B]:")
-        self.assertIn("Group [2]", viewport(restored))
+        self.assertIn("[2] fix(batch): apply change 2", viewport(restored))
         session.send("F")
         self.assertIn("File and hunk details", viewport(session.read("Selection [B]:")))
         session.send("B")
-        self.assertIn("Group [2]", viewport(session.read("Selection [B]:")))
+        self.assertIn("[2] fix(batch): apply change 2", viewport(session.read("Selection [B]:")))
         session.send("E")
         self.assertIn("fix: edited in the fixture", viewport(session.read("Selection [B]:")))
         session.send("A")
@@ -150,6 +150,7 @@ class ScreenTest(test_git_smart.GitFixture):
         resized = viewport(session.read(prompt))
         self.assertIn("Proposed commit plan", resized)
         self.assertIn("Plan summary", resized)
+        self.assertIn("─" * 71, resized.splitlines())
         session.send("\x03", newline=False)
         interrupted = session.read("Cancelled.")
         self.assertIn(LEAVE, interrupted)
@@ -175,7 +176,7 @@ class ScreenTest(test_git_smart.GitFixture):
         self.assertIn("Complete diff for group [2]", diff)
         self.assertIn("content for b", diff)
         session.send("B")
-        self.assertIn("Group [2]", viewport(session.read("Selection [B]:")))
+        self.assertIn("[2] fix(batch): apply change 2", viewport(session.read("Selection [B]:")))
         session.send("B")
         self.assertIn("Warning review", viewport(session.read("Group number to review")))
         session.send("")
@@ -220,6 +221,42 @@ class ScreenTest(test_git_smart.GitFixture):
                 active = frame.split(REDRAW)[-1]
                 print(f"\n=== {label} ===\n" + ESC.sub(
                     lambda match: match[0] if match[0].endswith("m") else "", active).replace("\r", ""))
+
+    def test_group_boundaries_in_plan_and_warning_review(self):
+        command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]
+        for width, colored in ((92, True), (48, False)):
+            env = {**self.env, "TERM": "xterm-256color", "GIT_PAGER": "cat"}
+            if colored:
+                env.pop("NO_COLOR", None)
+            session = Session(command, env, self.temp, height=110, width=width)
+            self.addCleanup(session.close)
+            plan = session.read("Selection [Q]:")
+            session.send("w")
+            review = session.read("Group number to review, or Enter to return:")
+            plain = viewport(review)
+            rule = "─" * (width - 1)
+            self.assertEqual(viewport(plan).splitlines().count(rule), 7)
+            self.assertEqual(plain.splitlines().count(rule), 2)
+            self.assertIn("Warning review", plain)
+            self.assertNotIn("\n    Warnings\n", plain)
+            self.assertRegex(plain, r"\n\[8\] feat\(media\):")
+            self.assertIn("\n    Review required: Some hook files", plain)
+            self.assertIn("\n      worker/compose.yaml", plain)
+            if colored:
+                self.assertIn("\x1b[2m" + rule, review)
+                self.assertIn("\x1b[1;33m[8] ", review)
+            else:
+                self.assertNotIn("\x1b[1m", review)
+            session.send("")
+            session.read("Selection [Q]:")
+            session.send("q")
+            session.read("Batch cancelled.")
+            if self.show_demo:
+                for label, frame in (("Commit plan", plan), ("Warning review", review)):
+                    active = frame.split(REDRAW)[-1]
+                    print(f"\n=== {label} · {width} columns · {'color' if colored else 'no color'} ===\n"
+                          + ESC.sub(lambda match: match[0] if match[0].endswith("m") else "",
+                                    active).replace("\r", ""))
 
     def test_fixture_capture(self):
         command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py"))]

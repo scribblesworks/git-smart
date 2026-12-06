@@ -1,0 +1,303 @@
+=== Commit plan · 92 columns · color ===
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose deployment
+    .gitignore
+    admin/compose.yaml
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[2] feat(archive): add the document archive service
+    archive/compose.yaml
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[3] chore(logging): forward worker and network service logs to GELF
+    media/compose.yaml (1 of 7 hunks)
+    network/compose.yaml
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[4] chore(build): mount the shared Docker builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to host files. Check that the build directory
+      contains only shared inputs.
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[6] feat(gateway): connect the API gateway to local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+
+    Depends on [5] Local inference services
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background worker
+    worker/compose.yaml
+
+    Depends on [5] Local inference services
+    Advisory: Background jobs share inference capacity with interactive requests.
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports for the media worker
+    media/compose.yaml (6 of 7 hunks)
+    media/config/hooks/ (6 selected files)
+
+    Depends on [5] Local inference services
+    Advisory: Automatically imports discs before someone can review their contents.
+    Review required: Some hook files may contain generated runtime state.
+
+Plan summary
+
+  Eligible commits  7
+  Requires review   1
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to authorize transmission.
+Enter a group number to inspect it.
+
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Warning review · 92 columns · color ===
+Warning review
+
+Plan summary
+
+  Eligible commits  7
+  Requires review   1
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive filename rule)
+
+These paths were kept out of AI analysis and the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to authorize transmission.
+
+[4] chore(build): mount the shared Docker builds directory
+
+    Advisory: Expands the container’s access to host files. Check that the build directory
+      contains only shared inputs.
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background worker
+
+    Advisory: Background jobs share inference capacity with interactive requests.
+      Check available capacity before enabling concurrent jobs.
+      worker/compose.yaml
+
+───────────────────────────────────────────────────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports for the media worker
+
+    Advisory: Automatically imports discs before someone can review their contents.
+
+    Review required: Some hook files may contain generated runtime state.
+      Review the files before approving this group.
+
+    Approval applies to this group only. It does not authorize sending sensitive content.
+
+
+Group number to review, or Enter to return:
+
+=== Commit plan · 48 columns · no color ===
+Proposed commit plan
+8 logical change groups
+
+[1] feat(admin): add a TLS-enabled Compose
+    deployment
+    .gitignore
+    admin/compose.yaml
+
+───────────────────────────────────────────────
+
+[2] feat(archive): add the document archive
+    service
+    archive/compose.yaml
+
+───────────────────────────────────────────────
+
+[3] chore(logging): forward worker and network
+    service logs to GELF
+    media/compose.yaml (1 of 7 hunks)
+    network/compose.yaml
+
+───────────────────────────────────────────────
+
+[4] chore(build): mount the shared Docker
+    builds directory
+    build/compose.yaml
+
+    Advisory: Expands the container’s access to
+      host files. Check that the build
+      directory contains only shared inputs.
+
+───────────────────────────────────────────────
+
+[5] feat(inference): add CPU and GPU services
+    inference/compose.yaml
+
+───────────────────────────────────────────────
+
+[6] feat(gateway): connect the API gateway to
+    local inference
+    gateway/README.md
+    gateway/compose.yaml
+    gateway/config.yaml (new)
+
+    Depends on [5] Local inference services
+
+───────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background
+    worker
+    worker/compose.yaml
+
+    Depends on [5] Local inference services
+    Advisory: Background jobs share inference
+      capacity with interactive requests.
+
+───────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports
+    for the media worker
+    media/compose.yaml (6 of 7 hunks)
+    media/config/hooks/ (6 selected files)
+
+    Depends on [5] Local inference services
+    Advisory: Automatically imports discs
+      before someone can review their contents.
+    Review required: Some hook files may
+      contain generated runtime state.
+
+Plan summary
+
+  Eligible commits  7
+  Requires review   1
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless
+explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive
+  filename rule)
+
+These paths were kept out of AI analysis and
+the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to
+authorize transmission.
+Enter a group number to inspect it.
+
+Available actions
+
+  [A]  Execute eligible commits (7)
+  [I]  Approve commits individually
+  [S]  Select and reorder groups
+  [W]  Review warnings
+  [D]  Inspect diff
+  [E]  Edit commit message
+  [R]  Reanalyze changes
+  [Q]  Cancel
+
+Selection [Q]:
+
+=== Warning review · 48 columns · no color ===
+Warning review
+
+Plan summary
+
+  Eligible commits  7
+  Requires review   1
+  Blocked           0
+  Withheld paths    1
+
+Advisories do not prevent execution.
+Groups requiring review remain unstaged unless
+explicitly approved.
+
+Sensitive content withheld
+
+  gateway/.env.example (matched a sensitive
+  filename rule)
+
+These paths were kept out of AI analysis and
+the commit plan. Inspect them locally. Use
+--allow-sensitive only if you intend to
+authorize transmission.
+
+[4] chore(build): mount the shared Docker
+    builds directory
+
+    Advisory: Expands the container’s access to
+      host files. Check that the build
+      directory contains only shared inputs.
+
+───────────────────────────────────────────────
+
+[7] feat(worker): add an isolated background
+    worker
+
+    Advisory: Background jobs share inference
+      capacity with interactive requests.
+      Check available capacity before enabling
+      concurrent jobs.
+      worker/compose.yaml
+
+───────────────────────────────────────────────
+
+[8] feat(media): queue automatic disc imports
+    for the media worker
+
+    Advisory: Automatically imports discs
+      before someone can review their contents.
+
+    Review required: Some hook files may
+      contain generated runtime state.
+      Review the files before approving this
+      group.
+
+    Approval applies to this group only. It
+    does not authorize sending sensitive
+    content.
+
+
+Group number to review, or Enter to return:

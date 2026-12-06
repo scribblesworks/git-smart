@@ -21,7 +21,8 @@ class FixtureRepo:
 
 def main():
     groups, snapshot, units = terminal_demo.fixture()
-    view = batch_view.PlanView(groups, snapshot, units, withheld={"gateway/.env.example": "filename"})
+    view = batch_view.PlanView(groups, snapshot, units, withheld={"gateway/.env.example": "filename"},
+                               unit_refs={unit.id: unit.id for unit in units})
     decision, _ = batch_view.approve(FixtureRepo(), groups, view, None)
     if decision == "q":
         print("Batch cancelled.\nNo changes were staged or committed by Git Smart.")

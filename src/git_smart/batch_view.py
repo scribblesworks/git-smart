@@ -93,18 +93,21 @@ class PlanView:
                     self.out.text(ui.filename(path), prefix=indent + "  ", role="file")
                 seen_paths.update(paths)
 
+    def group_heading(self, group, *, approved=False, blocked=False):
+        status = "blocked" if group.blocked or blocked else "review" if group.review and not approved else ""
+        self.out.group_heading(self.numbers[group.id], group.message.splitlines()[0],
+                               width=self.number_width, status=status)
+
     def plan(self, decisions, *, verbose=False, compact=True, approved=()):
         out = self.out
         out.heading("Proposed commit plan", blank=True)
         out.text(ui.count_label(len(self.groups), "logical change group"))
-        for group in self.groups:
-            out.blank()
-            number = f"[{self.numbers[group.id]}]"
-            out.text(group.message.splitlines()[0], prefix=f"{number:<{self.number_width}} ",
-                     indent=" " * (self.number_width + 1), role="subject", prefix_role="key")
+        for index, group in enumerate(self.groups):
+            out.group_gap(index)
+            status = decisions.get(group.id)
+            self.group_heading(group, approved=group.id in approved, blocked=status == "index")
             indent = " " * (self.number_width + 1)
             self.file_list(group, compact=compact and not verbose, indent=indent)
-            status = decisions.get(group.id)
             if group.id in approved and group.review:
                 out.text("Approved for execution", prefix=indent, role="success")
             if status in ("dependency", "index", "limit"):
@@ -172,25 +175,36 @@ class PlanView:
                 for path in sorted(paths):
                     out.text(ui.filename(path), prefix="  ", role="file")
 
-    def detail(self, group, *, warnings_only=False):
+    def warning_groups(self, decisions, approved=()):
+        for index, group in enumerate(group for group in self.groups if group.warnings):
+            self.out.group_gap(index)
+            self.detail(group, warnings_only=True, approved=group.id in approved,
+                        blocked=decisions.get(group.id) == "index")
+
+    def detail(self, group, *, warnings_only=False, approved=False, blocked=False):
         out = self.out
-        out.heading(f"Group [{self.numbers[group.id]}]", blank=True)
-        out.blank()
-        out.text(group.message.splitlines()[0], role="subject")
+        self.group_heading(group, approved=approved, blocked=blocked)
+        indent = " " * (self.number_width + 1)
         if not warnings_only:
-            out.heading("Files", blank=True)
             out.blank()
-            self.file_list(group, indent="  ")
+            out.text("Files", prefix=indent, role="heading")
+            out.blank()
+            self.file_list(group, indent=indent)
             if group.depends_on:
-                out.heading("Dependencies", blank=True)
                 out.blank()
-                self.dependencies(group, indent="  ", detail=True)
+                out.text("Dependencies", prefix=indent, role="heading")
+                out.blank()
+                self.dependencies(group, indent=indent, detail=True)
         if group.warnings:
-            out.heading("Warnings", blank=True)
             out.blank()
-            self.group_warnings(group, indent="  ", detail=True, show_single_path=warnings_only)
+            if not warnings_only:
+                out.text("Warnings", prefix=indent, role="heading")
+                out.blank()
+            self.group_warnings(group, indent=indent, detail=True, show_single_path=warnings_only)
             if group.review:
-                out.text("Approval applies to this group only. It does not authorize sending sensitive content.")
+                out.blank()
+                out.text("Approval applies to this group only. It does not authorize sending sensitive content.",
+                         prefix=indent, role="file")
 
     def diff(self, group):
         diff = self.snapshot.staged if group.includes_staged else b""
@@ -282,8 +296,14 @@ class Review:
     def render_order(self):
         out = self.view.out
         out.heading("Selected execution order", blank=True)
-        for group in self.selected:
-            out.text(group.message.splitlines()[0], prefix=f"  [{self.view.numbers[group.id]}] ")
+        self.render_group_choices(self.selected)
+
+    def render_group_choices(self, groups):
+        decisions = self.decisions()
+        for index, group in enumerate(groups):
+            self.view.out.group_gap(index)
+            self.view.group_heading(group, approved=group.id in self.approved,
+                                    blocked=decisions.get(group.id) == "index")
 
     def plan(self):
         decisions = self.decisions()
@@ -367,8 +387,7 @@ class Review:
                 self.render_order()
                 return
             self.view.out.heading("Inspect diff" if action == "d" else "Edit commit message")
-            for group in self.groups:
-                self.view.out.text(group.message.splitlines()[0], prefix=f"  [{self.view.numbers[group.id]}] ")
+            self.render_group_choices(self.groups)
 
         label = ("Group numbers in execution order [B to return]: " if kind == "order"
                  else "Group number [B to return]: ")
@@ -387,10 +406,9 @@ class Review:
     def warnings(self):
         def render():
             self.view.out.heading("Warning review")
-            self.view.summary(self.decisions())
-            for group in self.groups:
-                if group.warnings:
-                    self.view.detail(group, warnings_only=True)
+            decisions = self.decisions()
+            self.view.summary(decisions)
+            self.view.warning_groups(decisions, self.approved)
 
         answer = self.ask(render, "Group number to review, or Enter to return: ")
         if answer in (["b"], ["q"]):
@@ -428,11 +446,12 @@ class Review:
         actions.append(("B", f"Return to {back}"))
 
         def render():
-            self.view.detail(group, warnings_only=kind == "group-warnings")
+            self.view.detail(group, warnings_only=kind == "group-warnings", approved=group.id in self.approved,
+                             blocked=self.decisions().get(group.id) == "index")
             if group.id in self.approved:
-                self.view.out.text("Group approved.", role="success")
+                self.view.out.text("Group approved.", prefix=" " * (self.view.number_width + 1), role="success")
             if group.id in self.skipped:
-                self.view.out.text("Group marked to skip.")
+                self.view.out.text("Group marked to skip.", prefix=" " * (self.view.number_width + 1))
             self.view.out.actions(actions)
 
         answer = self.ask(render, "Selection [S]: " if individual else "Selection [B]: ",

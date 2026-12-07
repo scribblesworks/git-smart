@@ -117,6 +117,25 @@ class ReviewTest(test_git_smart.GitFixture):
         self.assertEqual(report["ai_usage"], [])
         self.assertFalse(self.capture.exists())
 
+    def test_missing_only_treats_release_data_as_evidence_not_a_changelog(self):
+        self.seed({"README.md": "# Fixture\n", "AGENTS.md": "# Guidelines\n",
+                   ".gitignore": ".env\n", "changes/changelog.json": '{"version": "1.0"}\n'})
+        report = self.result("--missing-only")
+        self.assertTrue(any(edit["path"] == "CHANGELOG.md" for item in report["findings"] for edit in item["edits"]))
+        self.write("docs/CHANGELOG.rst", "Changes\n=======\n")
+        self.git("add", "docs/CHANGELOG.rst")
+        self.capture.unlink()
+        self.assertEqual(self.result("--missing-only")["findings"], [])
+        self.assertFalse(self.capture.exists())
+
+    def test_missing_only_rejects_explicitly_requested_other_checks(self):
+        self.seed({"README.md": "# Fixture\n"})
+        for flag in ("--privacy", "--portability", "--public-ready", "--history"):
+            with self.subTest(flag=flag):
+                report = json.loads(self.cli("review", "--json", "--missing-only", flag, code=2).stdout)
+                self.assertIn("--missing-only cannot be combined with " + flag, report["error"])
+        self.assertFalse(self.capture.exists())
+
     def test_evidence_masks_credentials_and_explains_manual_review(self):
         fake_credential = "notARealCredential_12345"
         self.seed({"service.txt": f"Service setup\npassword = {fake_credential}\nAfter the setting\n",

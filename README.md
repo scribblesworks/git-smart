@@ -117,6 +117,7 @@ do not certify readiness for publication.
 With `--docs`, Git Smart asks the configured AI backend to draft missing
 README.md and AGENTS.md files using the selected writing standard and
 sanitized repository evidence. Add `--missing-only` to focus on new files.
+Run explicit privacy, portability, public-release, and history checks separately.
 This mode also considers CONTRIBUTING.md, SECURITY.md, and CHANGELOG.md when
 tracked evidence supports them. It can propose a missing .gitignore and an
 environment example with blank values. It leaves existing files intact and

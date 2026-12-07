@@ -381,14 +381,17 @@ def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maxim
                                     "No matching project-level document is tracked.",
                                     document, action="Create the document from observed project behavior."))
     if missing_only:
-        existing = {path.casefold() for path in paths}
+        existing = names | {
+            path.name.casefold() for path in map(PurePosixPath, paths)
+            if path.parent.as_posix().casefold() in (".github", "docs")
+        }
         for path, relevant in (
             ("CONTRIBUTING.md", bool({"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"} & evidence.keys())),
             ("SECURITY.md", "docs/security-policy.md" in evidence),
             ("CHANGELOG.md", any(name.startswith(("changes/", "docs/releases/")) for name in evidence)),
         ):
             stem = path.casefold().split(".")[0]
-            has_equivalent = any(PurePosixPath(name).name.split(".")[0] == stem for name in existing)
+            has_equivalent = any(stem + extension in existing for extension in ("", ".md", ".markdown", ".rst", ".txt"))
             if relevant and not has_equivalent and absent(path):
                 findings.append(Finding("docs", "ADVISORY", f"Missing {path}",
                                         "Tracked evidence can support a project-level document.",

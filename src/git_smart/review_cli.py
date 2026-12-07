@@ -460,6 +460,12 @@ def render_finding(out, finding, number, approved):
 
 
 def run(repo, args, config, interactive, analyze):
+    if args.missing_only:
+        conflicts = [flag for flag in ("privacy", "portability", "public-ready", "history")
+                     if getattr(args, flag.replace("-", "_"))]
+        if conflicts:
+            raise SmartError("--missing-only cannot be combined with " + ", ".join("--" + flag for flag in conflicts)
+                             + ". Run those checks separately.")
     store = session.Store(repo, REVIEW_FILE, validator=saved_schema)
     if args.clear_session:
         removed = store.clear()

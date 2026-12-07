@@ -17,6 +17,8 @@ from .screens import Screens
 REVIEW_FILE = "git-smart-review.json"
 STANDARDS = {"asd-ste100": "ASD-STE100 principles", "plain": "Plain technical English",
              "project": "Existing project style"}
+CORE_DOCUMENTS = {"README.md", "AGENTS.md"}
+NEW_DOCUMENTS = CORE_DOCUMENTS | {"CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"}
 
 
 def add_options(options):
@@ -27,6 +29,7 @@ def add_options(options):
     options.add_argument("--exclude", action="append", default=[], metavar="PATTERN", help="exclude a tracked path glob")
     options.add_argument("--writing-standard", choices=tuple(STANDARDS))
     options.add_argument("--no-writing-review", action="store_false", dest="writing_review", default=None)
+    options.add_argument("--missing-only", action="store_true", help="propose missing documentation and support files only")
     options.add_argument("--session-status", action="store_true", help="validate the saved review without AI")
     options.add_argument("--clear-session", action="store_true", help="remove the saved review for this worktree")
 
@@ -47,14 +50,17 @@ def settings(args):
     focused = [category for category in ("privacy", "portability", "docs") if getattr(args, category)]
     profile = "public-ready" if args.public_ready else "focused" if focused else effective(config, "review.profile")[0]
     categories = sorted(review.CATEGORIES.get(profile, set()) | set(focused))
+    if args.missing_only:
+        profile, categories = "missing files", ["docs", "hygiene"]
     return {
         "profile": profile, "categories": categories, "committed": args.committed,
         "excluded": sorted(set(persistent(config, "review.exclude")[0]) | set(args.exclude)),
-        "history": effective(config, "review.history", args.history)[0],
+        "history": not args.missing_only and effective(config, "review.history", args.history)[0],
         "writing_review": effective(config, "review.documentation.writing_review", args.writing_review)[0],
         "standard": effective(config, "review.documentation.writing_standard", args.writing_standard)[0],
         "maximum": persistent(config, "review.file_limit")[0], "file_bytes": persistent(config, "review.file_bytes")[0],
         "history_limit": persistent(config, "review.history_limit")[0],
+        **({"missing_only": True} if args.missing_only else {}),
     }
 
 
@@ -183,6 +189,8 @@ def build_context(evidence, missing, scope, limit, custom, candidates=()):
     context = {"staged_diff": "", "scope": scope["categories"], "writing_standard": scope["standard"],
                "writing_review": scope["writing_review"], "writing_instructions": custom,
                "files": [], "missing_documents": [], "privacy_candidates": []}
+    if scope.get("missing_only"):
+        context["missing_only"] = True
     catalog = {}
     candidate_catalog = {}
     for number, (finding, metadata) in enumerate(candidates, 1):
@@ -206,7 +214,7 @@ def build_context(evidence, missing, scope, limit, custom, candidates=()):
     if context["files"]:
         for index, path in enumerate(missing, 1):
             ref = f"NEW{index}"
-            context["missing_documents"].append({"id": ref, "path": path})
+            context["missing_documents"].append({"id": ref, "path": path, "required": path in CORE_DOCUMENTS})
             catalog[ref] = (path, None)
     return context, catalog, candidate_catalog
 
@@ -229,6 +237,7 @@ def classified_candidates(response, catalog):
 def proposed(response, catalog, identifiers, scope):
     accepted = []
     seen = set()
+    created = set()
     for item in response["findings"]:
         if item["writing_only"] and not scope["writing_review"]:
             continue
@@ -249,10 +258,15 @@ def proposed(response, catalog, identifiers, scope):
             if not review_changes.supports(path) or private(entry["new"], identifiers):
                 raise SmartError("AI review returned a protected path or sensitive edit.")
             if old is None:
-                if entry["old"] or path not in ("README.md", "AGENTS.md"):
+                if entry["old"] or path not in NEW_DOCUMENTS or path in created:
                     raise SmartError("AI review returned an unsupported file creation.")
                 new = entry["new"]
+                if not re.match(r"\s*# \S[^\n]*\n\s*\S", new):
+                    raise SmartError("A proposed document must include a Markdown title and body.")
+                created.add(path)
             else:
+                if scope.get("missing_only"):
+                    raise SmartError("Missing-only review cannot edit existing files.")
                 if not entry["old"] or old.count(entry["old"]) != 1:
                     raise SmartError("An AI edit does not uniquely match the reviewed file.")
                 new = old.replace(entry["old"], entry["new"], 1)
@@ -266,6 +280,8 @@ def proposed(response, catalog, identifiers, scope):
                     raise SmartError("AI review returned invalid TOML.") from exc
             edits.append(review.Edit(path, old, new))
         path = catalog[item["file"]][0] if item["file"] else ""
+        if scope.get("missing_only") and not edits:
+            continue
         key = (item["category"], path, tuple((edit.path, edit.after) for edit in edits)
                or tuple(field.casefold().strip() for field in fields))
         if key in seen:
@@ -287,15 +303,15 @@ def correlate(findings, assisted):
                if finding.category == "docs" and finding.title.startswith("Missing ") and not finding.edits}
     merged = set()
     for proposal in assisted:
-        if len(proposal.edits) != 1 or proposal.category != "docs":
+        if proposal.category != "docs":
             continue
-        edit = proposal.edits[0]
-        local = missing.get(edit.path)
-        if local is not None and edit.before is None and edit.path not in merged:
-            proposal.severity = local.severity
-            proposal.explanation = local.explanation + " " + proposal.explanation
+        covered = [missing[edit.path] for edit in proposal.edits if edit.before is None and edit.path in missing]
+        if covered:
+            if any(local.severity == "REVIEW_REQUIRED" for local in covered):
+                proposal.severity = "REVIEW_REQUIRED"
+            proposal.explanation = covered[0].explanation + " " + proposal.explanation
             proposal.source = "Local scan and AI-assisted review"
-            merged.add(edit.path)
+            merged.update(local.path for local in covered)
     return [finding for finding in findings if missing.get(finding.path) is not finding
             or finding.path not in merged] + assisted
 
@@ -464,7 +480,7 @@ def run(repo, args, config, interactive, analyze):
     scope = settings(args)
     if draft:
         # Generation controls can change without invalidating saved proposals.
-        if any((args.privacy, args.portability, args.docs, args.public_ready, args.committed,
+        if any((args.privacy, args.portability, args.docs, args.public_ready, args.committed, args.missing_only,
                 args.exclude, args.history, args.writing_standard, args.writing_review is not None)):
             raise SmartError("Resume uses saved review scope. Start a new review to change scope.")
         scope = draft["scope"]
@@ -483,7 +499,7 @@ def run(repo, args, config, interactive, analyze):
         findings, texts, evidence, coverage, dismissed = review.scan(
             repo, revision=revision, categories=scope["categories"], identifiers=identifiers,
             exceptions=exceptions, excludes=scope["excluded"], maximum=scope["maximum"],
-            file_bytes=scope["file_bytes"], identity=identity)
+            file_bytes=scope["file_bytes"], identity=identity, missing_only=scope.get("missing_only", False))
     fingerprint = observation(repo, texts, profile_hash)
     history_coverage = None
     approved = set()
@@ -514,7 +530,8 @@ def run(repo, args, config, interactive, analyze):
                     repo, scope["categories"], identifiers, scope["history_limit"], scope["maximum"],
                     scope["file_bytes"], scope["excluded"], identity)
             findings.extend(historical)
-        missing = [item.path for item in findings if item.title.startswith("Missing ") and item.category == "docs"]
+        missing = [item.path for item in findings if item.title.startswith("Missing ")
+                   and item.category == "docs" and item.path in NEW_DOCUMENTS]
         # Apply mandatory trusted sensitive filename exclusions to every AI input.
         from .safety import sensitive_filename
         safe_evidence = {path: text for path, text in evidence.items() if not sensitive_filename(path, exclusions)}
@@ -529,18 +546,24 @@ def run(repo, args, config, interactive, analyze):
                 custom = instructions(args.user_config, identifiers)
                 context, catalog, candidates = build_context(evidence, missing, scope, limit, custom,
                                                               candidate_context(findings, texts))
-                if catalog or candidates:
+                if (catalog or candidates) and (missing or not scope.get("missing_only")):
                     for attempt in (False, True):
                         try:
                             response = analyze("review", args, config, context, [], False,
                                                staged_paths=[], repair=attempt, repair_progress="1/1")
                             coverage["ai_files"] = len(context["files"])
                             fixes = proposed(response, catalog, identifiers, scope)
+                            created = {edit.path for finding in fixes for edit in finding.edits if edit.before is None}
+                            omitted = {path for path, old in catalog.values()
+                                       if old is None and path in CORE_DOCUMENTS and path not in created}
+                            if omitted and not attempt:
+                                raise SmartError("AI review omitted a requested README.md or AGENTS.md proposal.")
                             ignored = classified_candidates(response, candidates)
                             semantic_dismissed = len(ignored)
                             dismissed.extend(["AI corroborated explicit example context"] * semantic_dismissed)
                             findings = [finding for finding in findings if finding.id not in ignored]
-                            note = "AI-assisted review used the supplied files only."
+                            note = ("AI did not propose every requested document. Local drafts are shown where available."
+                                    if omitted else "AI-assisted review used the supplied files only.")
                             findings = correlate(findings, fixes)
                             break
                         except SmartError as exc:
@@ -549,12 +572,14 @@ def run(repo, args, config, interactive, analyze):
                                 raise
                     # Requests rejected by a backend are not retried here unless
                     # the backend returned a structured validation failure.
-                else:
+                elif not scope.get("missing_only") or missing:
                     note = "No sanitized evidence fit the AI review budget."
+                else:
+                    note = "No missing documents need AI generation. Local support file proposals are available where applicable."
             except SmartError:
                 note = f"AI review unavailable or rejected ({backend}). Local findings are available."
         for finding in findings:
-            if (finding.category == "docs" and finding.title.startswith("Missing ")
+            if (finding.category == "docs" and finding.title.startswith("Missing ") and finding.path in CORE_DOCUMENTS
                     and not finding.edits and evidence):
                 stub = documentation_stub(repo, finding.path, evidence)
                 if stub and not private(stub, identifiers):

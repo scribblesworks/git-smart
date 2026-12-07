@@ -101,6 +101,7 @@ available only for working-tree review.
 git sr
 git sr --privacy --portability
 git sr --docs --writing-standard asd-ste100
+git sr --docs --missing-only
 git sr --public-ready --history
 git sr --public-ready --backend disabled
 git sr --dry-run --json
@@ -112,6 +113,15 @@ hygiene. Public-release review also checks for a conventional license file
 and common distribution issues. Combine focused flags to restrict the
 review. Git Smart reports scanned and omitted files. Findings and coverage
 do not certify readiness for publication.
+
+With `--docs`, Git Smart asks the configured AI backend to draft missing
+README.md and AGENTS.md files using the selected writing standard and
+sanitized repository evidence. Add `--missing-only` to focus on new files.
+This mode also considers CONTRIBUTING.md, SECURITY.md, and CHANGELOG.md when
+tracked evidence supports them. It can propose a missing .gitignore and an
+environment example with blank values. It leaves existing files intact and
+does not choose a license or create project policies. If AI is disabled or
+cannot provide a document, Git Smart can offer an evidence-based starter.
 
 ### Inspect and apply fixes
 

@@ -48,13 +48,18 @@ elif prompt.startswith(("Review sanitized repository", "Return a corrected repos
     findings = []
     for doc in context["missing_documents"]:
         title = doc["path"]
-        value = ("# Fixture service\n\nRun the package's test script with `npm test`.\n"
-                 if title == "README.md" else "# Repository guidance\n\nInspect package.json before changing commands.\n")
+        if mode == "review-omits-doc" and title == "AGENTS.md" and prompt.startswith("Review sanitized"):
+            continue
+        value = {"README.md": "# Fixture service\n\nA service defined by the package manifest.\n\n"
+                              "## Tests\n\nRun the package's test script with `npm test`.\n",
+                 "AGENTS.md": "# Repository guidance\n\nInspect package.json before changing commands.\n\n"
+                              "## Verification\n\nRun `npm test` after changes.\n"}.get(
+                     title, f"# {title.removesuffix('.md')}\n\nFollow the tracked project guidance.\n")
         ref = "unknown" if mode == "review-repair" and prompt.startswith("Review sanitized") else doc["id"]
         findings.append(dict(category="docs", severity="ADVISORY", title="Create " + title,
                              explanation="The package manifest defines a test script.", action="Create the document.",
                              file=ref, writing_only=False, edits=[dict(file=ref, old="", new=value)]))
-    for entry in context["files"]:
+    for entry in context["files"] if not context.get("missing_only") or mode == "review-rewrites-existing" else []:
         if entry["path"] == "setup.md" and "Sometimes commence testing with npm test." in entry["content"]:
             findings.append(dict(category="docs", severity="ADVISORY", title="Clarify the test procedure",
                                  explanation="Use a direct instruction for the observed test command.",

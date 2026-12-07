@@ -66,6 +66,57 @@ class ReviewTest(test_git_smart.GitFixture):
         self.assertIn("Local scan", next(item["source"] for item in report["findings"]
                                          if item["path"] == "README.md"))
 
+    def test_docs_repairs_an_omitted_document_and_uses_selected_standard(self):
+        self.prepare()
+        self.mode.write_text("review-omits-doc")
+        report = self.result("--docs", "--writing-standard", "plain")
+        drafts = {edit["path"]: edit["after"] for finding in report["findings"] for edit in finding["edits"]}
+        self.assertIn("## Tests", drafts["README.md"])
+        self.assertIn("## Verification", drafts["AGENTS.md"])
+        self.assertEqual(len(report["ai_usage"]), 2)
+        context = json.loads(self.capture.read_text())
+        self.assertEqual(context["writing_standard"], "plain")
+        self.assertEqual({doc["path"] for doc in context["missing_documents"] if doc["required"]},
+                         {"README.md", "AGENTS.md"})
+
+    def test_missing_only_generates_and_applies_new_files_without_rewriting(self):
+        self.prepare()
+        original = (self.work / "setup.md").read_bytes()
+        args = ("--docs", "--missing-only")
+        self.mode.write_text("review-rewrites-existing")
+        rejected = self.result(*args)
+        self.assertEqual(len(rejected["ai_usage"]), 2)
+        self.assertFalse(any(edit["path"] == "setup.md" for finding in rejected["findings"]
+                             for edit in finding["edits"]))
+        self.mode.write_text("")
+        report = self.result(*args)
+        paths = {edit["path"]: number for number, finding in enumerate(report["findings"], 1)
+                 for edit in finding["edits"]}
+        self.assertEqual(set(paths), {"README.md", "AGENTS.md", "CONTRIBUTING.md", ".gitignore"})
+        steps = []
+        for path in ("README.md", "AGENTS.md"):
+            steps.extend((("Selection [Q]", str(paths[path])), ("Selection [B]", "d"),
+                          ("Selection [B]", "b"), ("Selection [B]", "a"), ("Selection [B]", "b")))
+        steps.extend((("Selection [Q]", "a"), ("Selection [B]", "y"),
+                      ("Selection [B]", "b"), ("Selection [Q]", "v")))
+        self.env["GIT_PAGER"] = "cat"
+        output = self.terminal("review", steps, args=args)
+        self.assertIn("Applied and verified 2 worktree edits", output)
+        self.assertIn("## Tests", (self.work / "README.md").read_text())
+        self.assertIn("## Verification", (self.work / "AGENTS.md").read_text())
+        self.assertEqual((self.work / "setup.md").read_bytes(), original)
+        self.assertFalse((self.work / "CONTRIBUTING.md").exists())
+        self.assertFalse(self.git("diff", "--cached"))
+
+    def test_missing_only_skips_ai_when_documentation_is_already_present(self):
+        self.seed({"package.json": '{"name":"fixture"}\n', "README.rst": "Fixture\n=======\n",
+                   "AGENTS.md": "# Guidelines\n", ".github/CONTRIBUTING.md": "# Contribute\n",
+                   ".gitignore": ".env\n"})
+        report = self.result("--missing-only")
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["ai_usage"], [])
+        self.assertFalse(self.capture.exists())
+
     def test_evidence_masks_credentials_and_explains_manual_review(self):
         fake_credential = "notARealCredential_12345"
         self.seed({"service.txt": f"Service setup\npassword = {fake_credential}\nAfter the setting\n",

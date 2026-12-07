@@ -316,7 +316,8 @@ def evidence_candidate(path):
             or local.suffix.casefold() in EVIDENCE_SUFFIXES)
 
 
-def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maximum, file_bytes, identity):
+def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maximum, file_bytes, identity,
+         missing_only=False):
     paths = inventory(repo, revision)
     findings, texts, evidence = [], {}, {}
     coverage = {"tracked": len(paths), "text": 0, "large": 0, "binary": 0, "excluded": 0,
@@ -363,34 +364,57 @@ def scan(repo, *, revision, categories, identifiers, exceptions, excludes, maxim
         elif evidence_candidate(path):
             evidence[path] = text
     names = {name.casefold() for name in paths if "/" not in name}
+    if not revision:
+        names.update(path.name.casefold() for path in repo.root.iterdir())
+
+    def absent(path):
+        return (path.casefold() not in names
+                and not any(fnmatch.fnmatchcase(path, pattern) for pattern in excludes)
+                and (revision or not os.path.lexists(repo.root / path)))
+
     for document, present, severity in (
         ("README.md", any(re.fullmatch(r"readme(?:\.[\w-]+)?", name) for name in names), "REVIEW_REQUIRED"),
         ("AGENTS.md", "agents.md" in names, "ADVISORY"),
     ):
-        if "docs" in categories and not present and document not in paths and (
-                revision or not os.path.lexists(repo.root / document)):
+        if "docs" in categories and not present and absent(document):
             findings.append(Finding("docs", severity, f"Missing {document}",
                                     "No matching project-level document is tracked.",
                                     document, action="Create the document from observed project behavior."))
-    if "publication" in categories:
-        if not revision and ".env" in texts and ".env.example" not in paths and not os.path.lexists(
-                repo.root / ".env.example"):
+    if missing_only:
+        existing = {path.casefold() for path in paths}
+        for path, relevant in (
+            ("CONTRIBUTING.md", bool({"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"} & evidence.keys())),
+            ("SECURITY.md", "docs/security-policy.md" in evidence),
+            ("CHANGELOG.md", any(name.startswith(("changes/", "docs/releases/")) for name in evidence)),
+        ):
+            stem = path.casefold().split(".")[0]
+            has_equivalent = any(PurePosixPath(name).name.split(".")[0] == stem for name in existing)
+            if relevant and not has_equivalent and absent(path):
+                findings.append(Finding("docs", "ADVISORY", f"Missing {path}",
+                                        "Tracked evidence can support a project-level document.",
+                                        path, action="Create the document from the supplied evidence."))
+    if "publication" in categories or missing_only:
+        templates = {".env.example", ".env.sample", ".env.template", "example.env"}
+        if not revision and ".env" in texts and not names & templates and absent(".env.example"):
             variables = sorted(set(re.findall(r"(?m)^(?:export )?([A-Z][A-Z0-9_]*)=", texts[".env"])))
             if variables:
                 example = "# Set these values in your local environment.\n"
                 example += "".join(f"{variable}=\n" for variable in variables)
-                findings.append(Finding("publication", "ADVISORY", "Missing environment example",
+                findings.append(Finding("hygiene" if missing_only else "publication", "ADVISORY", "Missing environment example",
                                         "The tracked environment file defines variables without a shareable example.",
                                         ".env.example", action="Create an example with variable names and empty values.",
                                         edits=[Edit(".env.example", None, example)]))
-        if not any(re.fullmatch(r"(?:licen[cs]e|copying|unlicense)(?:[.-].+)?", name) for name in names):
+        if not missing_only and not any(re.fullmatch(r"(?:licen[cs]e|copying|unlicense)(?:[.-].+)?", name) for name in names):
             findings.append(Finding("publication", "ADVISORY", "License not detected",
                                     "No conventional root license file was found.",
                                     action="The maintainers must decide whether and how to license distribution."))
-        if ".gitignore" not in names and not revision and not os.path.lexists(repo.root / ".gitignore"):
+        if not revision and absent(".gitignore"):
             findings.append(Finding("hygiene", "ADVISORY", "No root ignore file",
                                     "An ignore rule can prevent common local credential files from being added.",
                                     ".gitignore", edits=[Edit(".gitignore", None, ".env\n.env.*\n!.env.example\n")]))
+    if missing_only:
+        findings = [finding for finding in findings if finding.title.startswith("Missing ")
+                    or finding.title == "No root ignore file"]
     return findings, texts, evidence, coverage, dismissed
 
 

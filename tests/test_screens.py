@@ -115,12 +115,12 @@ class ScreenTest(test_git_smart.GitFixture):
         session.send("A")
         session.read("Approve this review-required group?")
         session.send("y")
-        self.assertIn("Group approved.", viewport(session.read("Selection [B]:")))
+        self.assertIn("✓ Approved", viewport(session.read("Selection [B]:")))
         session.send("B")
         plan = viewport(session.read("Selection [Q]:"))
         self.assertIn("Proposed commit plan", plan)
         self.assertIn("fix: edited in the fixture", plan)
-        self.assertIn("Approved for execution", plan)
+        self.assertIn("✓ Approved", plan)
         self.assertIn("Execute eligible commits (3)", plan)
         session.send("q")
         final = session.read("No changes were staged or committed")
@@ -257,6 +257,64 @@ class ScreenTest(test_git_smart.GitFixture):
                     print(f"\n=== {label} · {width} columns · {'color' if colored else 'no color'} ===\n"
                           + ESC.sub(lambda match: match[0] if match[0].endswith("m") else "",
                                     active).replace("\r", ""))
+
+    def test_selection_states_in_actual_terminal(self):
+        command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py")), "--selection-demo"]
+        env = {**self.env, "TERM": "xterm-256color"}
+        env.pop("NO_COLOR", None)
+        term = Session(command, env, self.temp, height=110, width=92)
+        self.addCleanup(term.close)
+        plan, detail, individual = "Selection [Q]:", "Selection [B]:", "Selection [S]:"
+        before = term.read(plan)
+        self.assertIn("Execute eligible commits (6)", before)
+        self.assertIn("\x1b[1;31m[2] ", before)
+        self.assertIn("\x1b[1;33m[8] ", before)
+        term.send("i")
+        term.read(individual)
+        for _ in range(3):
+            term.send("y")
+            term.read(individual)
+        term.send("s")
+        term.read(individual)
+        term.send("b")
+        after = term.read(plan)
+        self.assertIn("\x1b[1;32m[1] ", after)
+        self.assertIn("\x1b[2m[5] \x1b[0m\x1b[2;9mfeat(inference)", after)
+        self.assertIn("⊘ Skipped by user", after)
+        self.assertIn("Deferred: prerequisite unavailable.", after)
+        self.assertIn("Execute eligible commits (3)", after)
+        term.send("s")
+        choices = term.read("Group numbers in execution order")
+        self.assertIn("⊘ Skipped by user", choices)
+        term.send("b")
+        term.read(plan)
+        term.send("8")
+        term.read(detail)
+        term.send("s")
+        skipped_detail = term.read(detail)
+        self.assertIn("⊘ Skipped by user", skipped_detail)
+        self.assertIn("Review required:", viewport(skipped_detail))
+        term.send("u")
+        term.read(detail)
+        term.send("b")
+        term.read(plan)
+        term.send("5")
+        term.read(detail)
+        term.send("u")
+        term.read(detail)
+        term.send("b")
+        restored = term.read(plan)
+        self.assertIn("Execute eligible commits (6)", restored)
+        self.assertNotIn("Skipped by user", viewport(restored))
+        term.send("q")
+        term.read("Batch cancelled.")
+        if self.show_demo:
+            for label, frame in (("Before selection", before), ("After individual review", after),
+                                 ("Skipped group with unresolved warnings", skipped_detail),
+                                 ("After restoring groups", restored)):
+                active = frame.split(REDRAW)[-1]
+                print(f"\n=== {label} ===\n" + ESC.sub(
+                    lambda match: match[0] if match[0].endswith("m") else "", active).replace("\r", ""))
 
     def test_warning_approval_redraw_and_revoke(self):
         command = [sys.executable, str(Path(__file__).with_name("navigation_demo.py")), "--approval-demo"]

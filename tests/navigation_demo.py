@@ -25,6 +25,10 @@ class FixtureRepo:
 
 def main():
     groups, snapshot, units = terminal_demo.fixture()
+    if "--selection-demo" in sys.argv[1:]:
+        groups[1].warnings.append(batch.warning(
+            "invalid-patch", "BLOCKING", "patch_validation", "The proposed patch failed local validation.",
+        ))
     if "--approval-demo" in sys.argv[1:]:
         worker = groups[6]
         worker.warnings.append(batch.warning(

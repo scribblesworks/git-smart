@@ -154,6 +154,7 @@ def create_commit(activity, repo, plan, message, *, status="", output=None):
 
 STYLES = {"heading": 1, "subject": 1, "key": 1, "file": 2,
           "review_number": "1;33", "approved_number": "1;32", "blocked_number": "1;31",
+          "skipped_subject": "2;9",
           "acknowledged": "2;9", "dependency": 36,
           "INFO": 36, "ADVISORY": 36, "REVIEW_REQUIRED": 33, "BLOCKING": 31, "success": 32}
 WARNING_LABELS = {
@@ -238,24 +239,40 @@ class Display:
 
     def group_heading(self, number, subject, *, width=3, status=""):
         prefix = f"{f'[{number}]':<{width}} "
-        role = {"review": "review_number", "approved": "approved_number", "blocked": "blocked_number"}.get(status, "key")
-        self.text(subject, prefix=prefix, indent=" " * len(prefix), role="subject", prefix_role=role)
+        role = {"review": "review_number", "approved": "approved_number", "blocked": "blocked_number",
+                "skipped": "file"}.get(status, "key")
+        strike = status == "skipped" and self.colors and supports_strikethrough(os.getenv("TERM"))
+        self.text(subject, prefix=prefix, indent=" " * len(prefix),
+                  role="skipped_subject" if strike else "subject", prefix_role=role)
+
+    def selection_badge(self, *, skipped=False, approved=False, indent="    "):
+        if not (skipped or approved):
+            return
+        symbol, label = ("⊘", "Skipped by user") if skipped else ("✓", "Approved")
+        encoding = getattr(self.stream, "encoding", None) or sys.stdout.encoding or "ascii"
+        try:
+            symbol.encode(encoding)
+        except UnicodeEncodeError:
+            symbol = ""
+        self.text(f"{symbol} {label}" if symbol else f"[{label}]", prefix=indent,
+                  role="file" if skipped else "success")
 
     def raw(self, value):
         print(clean(value), file=self.stream)
 
-    def warning(self, severity, explanation, *, indent="", resolution="", approved=False):
+    def warning(self, severity, explanation, *, indent="", resolution="", approved=False, acknowledged_only=False):
         label = WARNING_LABELS[severity]
         if approved and severity == "REVIEW_REQUIRED":
             strike = self.colors and supports_strikethrough(os.getenv("TERM"))
             if not strike:
                 label += " (acknowledged)"
             encoding = getattr(self.stream, "encoding", None) or sys.stdout.encoding or "ascii"
+            status = "Acknowledged" if acknowledged_only else "Approved"
             try:
                 "✓".encode(encoding)
-                badge = "✓ Approved"
+                badge = f"✓ {status}"
             except UnicodeEncodeError:
-                badge = "[Approved]"
+                badge = f"[{status}]"
             role = "acknowledged" if strike else "file"
             if len(indent + label + "  " + badge) <= self.width:
                 print(indent + self.style(label, role) + "  " + self.style(badge, "success"), file=self.stream)

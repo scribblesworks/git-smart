@@ -109,6 +109,10 @@ class BatchLayoutTest(unittest.TestCase):
             ui.Display(colored, 92, colors=True).warning("REVIEW_REQUIRED", "Fixture.", approved=True)
         self.assertIn("(acknowledged)", colored.getvalue())
         self.assertNotIn("\x1b[2;9m", colored.getvalue())
+        out.group_heading(1, "fix: retain skipped subject", status="skipped")
+        out.selection_badge(skipped=True)
+        self.assertIn("fix: retain skipped subject", stream.getvalue())
+        self.assertIn("[Skipped by user]", stream.getvalue())
 
     def test_filenames_warnings_and_singular_counts(self):
         self.assertEqual(ui.filename("normal/a.yaml"), "normal/a.yaml")
@@ -232,7 +236,7 @@ class BatchUIIntegrationTest(test_git_smart.GitFixture):
         ], code=130, args=("--personality", "classic"))
         self.assertIn("Invalid selection", output)
         self.assertIn("Warning review", output)
-        self.assertIn("Group approved.", output)
+        self.assertIn("✓ Approved", output)
         self.assertIn("fix: edited fixture subject", output)
         self.assertIn("[A]  Execute eligible commits (3)", output)
         self.assertIn("[2] fix: edited fixture subject", output)

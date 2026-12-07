@@ -23,6 +23,21 @@ class SessionTest(test_git_smart.GitFixture):
     def calls(self):
         return self.capture.with_suffix(".calls").read_text().splitlines()
 
+    def test_approval_and_warning_acknowledgment_are_saved_separately(self):
+        self.prepare()
+        output = self.terminal("batch", [
+            ("Selection [Q]", "w"), ("Group number to review", "2"), ("Selection [B]", "k"),
+            ("Acknowledge these warnings?", "y"),
+            ("Selection [B]", "b"), ("Group number to review", ""), ("Selection [Q]", "i"),
+            ("Selection [S]", "y"), ("Selection [S]", "b"), ("Selection [Q]", "v"),
+        ])
+        self.assertIn("✓ Acknowledged", output)
+        preview = json.loads(self.cli("batch", "--resume", "--dry-run", "--json").stdout)
+        self.assertEqual(preview["execution_approvals"], ["group-1"])
+        self.assertEqual(preview["warning_acknowledgments"], ["group-2"])
+        self.assertEqual(preview["eligibility"]["group-2"], "eligible")
+        self.assertEqual(self.calls(), ["call"])
+
     def test_saved_review_resumes_without_backend_and_consumes_draft(self):
         path = self.prepare()
         before = self.git("status", "--porcelain")

@@ -198,12 +198,14 @@ def plan_record(response, state, excluded, options):
             "state": state, "excluded": list(excluded), "plan": plan, "options": options}
 
 
-def record(groups, response, selection, skipped, approved, original, state, excluded, options):
+def record(groups, response, selection, skipped, approved, original, state, excluded, options, *, explicit):
     return {
         **plan_record(response, state, excluded, options),
         "selection": [group.id for group in selection], "skipped": sorted(skipped),
         "approvals": {group.id: original[group.id][1] for group in groups
                       if group.id in approved and not group.blocked},
+        "execution_approvals": {group.id: original[group.id][1] for group in groups
+                                if group.id in explicit and not group.blocked},
         "edits": {group.id: group.message for group in groups if group.message != original[group.id][0]},
     }
 
@@ -213,12 +215,13 @@ def restore(record, groups, original, *, executing=False):
     try:
         selection, skipped = record["selection"], record["skipped"]
         approvals, edits = record["approvals"], record["edits"]
+        explicit = record.get("execution_approvals", approvals)
         if (not isinstance(selection, list) or not selection or not isinstance(skipped, list)
-                or not isinstance(approvals, dict) or not isinstance(edits, dict)):
+                or not isinstance(approvals, dict) or not isinstance(explicit, dict) or not isinstance(edits, dict)):
             raise ValueError
         if (len(set(selection)) != len(selection) or len(set(skipped)) != len(skipped)
-                or not (set(selection) | set(skipped) | approvals.keys() | edits.keys()) <= by_id.keys()
-                or approvals.keys() & set(skipped)):
+                or not (set(selection) | set(skipped) | approvals.keys() | explicit.keys() | edits.keys()) <= by_id.keys()
+                or (approvals.keys() | explicit.keys()) & set(skipped)):
             raise ValueError
         selected = [by_id[key] for key in selection]
         prior = set()
@@ -226,13 +229,16 @@ def restore(record, groups, original, *, executing=False):
             if not executing and (set(group.depends_on) - prior or (group.includes_staged and prior)):
                 raise ValueError
             prior.add(group.id)
-        for key, stamp in approvals.items():
-            if by_id[key].blocked or stamp != original[key][1]:
-                raise ValueError
+        for stamps in (approvals, explicit):
+            for key, stamp in stamps.items():
+                if by_id[key].blocked or stamp != original[key][1]:
+                    raise ValueError
+        if any(by_id[key].review and key not in approvals for key in explicit):
+            raise ValueError
         for key, message in edits.items():
             if not isinstance(message, str):
                 raise ValueError
             by_id[key].message = commit.validate_message(message)
-        return selected, set(skipped), set(approvals)
+        return selected, set(skipped), set(approvals), set(explicit)
     except (KeyError, TypeError, ValueError, SmartError) as exc:
         raise SmartError("Saved review decisions are invalid. Clear the session and reanalyze.") from exc

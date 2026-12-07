@@ -120,7 +120,7 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
         return 3
 
 
-def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate, *, journal=None, recovered=None, publish_target=None):
+def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate, *, journal=None, recovered=None, publish_target=None, skipped=(), explicit=()):
     remaining = {unit.id: unit for unit in snapshot.units}
     pending = {group.id: {"id": group.id, "status": "pending"} for group in groups}
     data["results"] = list(pending.values())
@@ -130,7 +130,7 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
     selected_ids = {group.id for group in selected}
     for group in groups:
         if group.id not in selected_ids:
-            pending[group.id].update(status="skipped", reason="not selected")
+            pending[group.id].update(status="skipped", reason="skipped by user" if group.id in skipped else "not selected")
     decisions = batch.schedule(selected, approvals, has_staged, maximum)
     runnable = []
     for group in selected:
@@ -160,6 +160,7 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
                 out.blank()
                 out.text(group.message.splitlines()[0], prefix=f"[{number}/{len(runnable)}] ",
                          role="subject", prefix_role="key")
+                out.selection_badge(approved=group.id in explicit)
             phase = "repository_state"
             retrying_commit = (journal is not None and journal.data["phase"] == "commit"
                                and journal.data["current"] == group.id)
@@ -462,7 +463,7 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
                 raise SmartError("Saved review decisions are invalid. The draft was removed.") from exc
             if args.session_status:
                 print(f"Saved session: ready to resume · {len(saved[0])} selected · "
-                      f"{len(saved[1])} skipped · {len(saved[2])} approved")
+                      f"{len(saved[1])} skipped · {len(saved[3])} approved")
                 print(f"Saved at: {draft['saved_at']}")
                 print(ui.clean(f"Saved planning options: {saved_options['backend']} · "
                                f"{saved_options['model'] or 'default model'} · effort {saved_options['effort']}"))
@@ -476,11 +477,12 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
                 print("Working tree and index match the saved session.")
                 return 0
 
-        def save(selection, skipped, approved):
+        def save(selection, skipped, approved, explicit):
             if staging.StagePlan.capture(repo, context_limit, excluded) != snapshot or (
                     repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
                 raise SmartError("Repository changed during review. Reanalyze before saving.")
-            record = session.record(groups, response, selection, skipped, approved, original, state, excluded, options)
+            record = session.record(groups, response, selection, skipped, approved, original, state, excluded, options,
+                                    explicit=explicit)
             record["catalog"] = {ref: {"id": unit.id, "path": unit.path} for ref, unit in catalog.visible.items()
                                  if ref not in catalog.conflicts}
             record["had_staged"] = bool(snapshot.staged)
@@ -507,19 +509,20 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
                           for key in sorted(ungrouped)],
             "withheld": withheld, "warnings": warnings,
         }
-        selected, skipped, approvals = saved if saved is not None else (groups, set(), set())
-        decisions = batch.schedule(selected, approvals, bool(snapshot.staged), maximum, skipped)
-        decisions = {group.id: decisions.get(group.id, "unselected") for group in groups}
+        selected, skipped, approvals, explicit = saved if saved is not None else (groups, set(), set(), set())
+        decisions = batch.plan_decisions(groups, selected, approvals, bool(snapshot.staged), maximum, skipped)
         view = batch_view.PlanView(
             groups, snapshot, visible, withheld=dict(sorted(findings.items())),
             excluded=excluded_paths or excluded, ungrouped={grouped_units[key].path for key in ungrouped},
             warnings=warnings, limit=args.file_list_limit, unit_refs=catalog.ids,
         )
         data["eligibility"] = decisions
+        data["execution_approvals"] = sorted(explicit)
+        data["warning_acknowledgments"] = sorted(approvals)
         data["withheld_reasons"] = {safe_path(path): reason for path, reason in findings.items()}
         if not args.json and not (execute and interactive and groups):
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
-                view.plan(decisions, verbose=args.verbose or args.debug, approved=approvals)
+                view.plan(decisions, verbose=args.verbose or args.debug, approved=approvals, explicit=explicit)
             else:
                 view.warning_groups(decisions)
                 if warnings:
@@ -528,9 +531,9 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
             args.presentation.remark("analysis_complete")
         execution_review = None
 
-        def remember(selection, skipped, approvals):
+        def remember(selection, skipped, approvals, explicit):
             nonlocal execution_review
-            execution_review = selection, skipped, approvals
+            execution_review = selection, skipped, approvals, explicit
 
         if execute and interactive and groups:
             selected, approvals = batch_view.approve(
@@ -599,20 +602,27 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
     store = store or session.Store(repo)
     locks.enter_context(store.locked())
     journal = None
+    if execution_review is not None:
+        _, skipped, _, explicit = execution_review
+        decisions = batch.plan_decisions(groups, selected, approvals, bool(snapshot.staged), maximum, skipped)
+        data.update(eligibility=decisions, execution_approvals=sorted(explicit),
+                    warning_acknowledgments=sorted(approvals))
     if draft is not None and ("eligible" in batch.schedule(selected, approvals, bool(snapshot.staged), maximum).values() or (push and target is not None)):
         if store.read() != draft or staging.StagePlan.capture(repo, context_limit, excluded) != snapshot or (
                 repo.git("symbolic-ref", "-q", "HEAD", check=False) != branch):
             raise SmartError(STALE_SESSION)
         # Preserve changes made during the resumed review, including edits and approvals.
-        selection, skipped, _ = execution_review if execution_review is not None else saved
-        draft = session.record(groups, response, selection, skipped, approvals, original, state, excluded, saved_options) | {
+        selection = (execution_review if execution_review is not None else saved)[0]
+        draft = session.record(groups, response, selection, skipped, approvals, original, state, excluded, saved_options,
+                               explicit=explicit) | {
             "catalog": draft["catalog"], "had_staged": draft["had_staged"],
         }
         store.save(draft, store.read())
         journal = recovery.Journal(store, draft)
     code, head, done = execute_groups(repo, args, snapshot, groups, selected, approvals, maximum,
                                      context_limit, branch, data, show_commit_output, regenerate,
-                                     journal=journal, publish_target=publication_stamp(target) if push else None)
+                                     journal=journal, publish_target=publication_stamp(target) if push else None,
+                                     skipped=skipped, explicit=explicit)
     if code or done:
         store.remove_cache()
         if (journal is None and interrupted and interrupted.get("execution") is None
@@ -639,12 +649,16 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
             for index, item in enumerate(items):
                 group = view.by_id[item["id"]]
                 out.group_gap(index)
-                view.group_heading(group, approved=group.id in approvals, blocked=state == "failed")
+                decision = decisions.get(group.id)
+                view.group_heading(group, approved=group.id in explicit, acknowledged=group.id in approvals,
+                                   blocked=state == "failed", decision=decision)
+                view.selection_status(group, decision, group.id in explicit and state != "failed")
                 indent = " " * (view.number_width + 1)
-                if item.get("reason"):
+                if item.get("reason") and decision not in ("skipped", "unselected", "dependency", "index", "limit"):
                     reason = item["reason"]
                     out.text(reason[:1].upper() + reason[1:].rstrip(".") + ".", prefix=indent)
-                view.group_warnings(group, indent=indent, approved=group.id in approvals)
+                view.group_warnings(group, indent=indent, approved=group.id in approvals,
+                                    acknowledged_only=group.id not in explicit)
                 if item.get("commit"):
                     out.text(f"Git reported commit {item['commit']}. Review it locally.", prefix=indent)
         for key, label in (("excluded_changes", "Excluded changes"), ("ungrouped", "Ungrouped changes")):
@@ -722,7 +736,7 @@ def resume_execution(repo, args, config, interactive, auto, execute, locks, stor
             raise SmartError("The saved plan no longer passes validation.")
         groups = validation.groups
         original = {group.id: (group.message, session.approval(group, draft["state"])) for group in groups}
-        selected, skipped, approvals = session.restore(draft, groups, original, executing=True)
+        selected, skipped, approvals, explicit = session.restore(draft, groups, original, executing=True)
         matched, reconciled = journal.reconcile(repo, branch, snapshot)
         by_id = {group.id: group for group in groups}
         queued = journal.data["queue"]
@@ -822,7 +836,7 @@ def resume_execution(repo, args, config, interactive, auto, execute, locks, stor
     else:
         code, head, _ = execute_groups(repo, args, snapshot, groups, selected, approvals, maximum,
                                        config[2], branch, data, show_commit_output, no_regeneration,
-                                       journal=journal, recovered=matched)
+                                       journal=journal, recovered=matched, explicit=explicit)
     if not awaiting_push:
         store.remove_cache()
     completed = {item["commit"] for item in journal.data["results"].values() if item["status"] == "committed"}

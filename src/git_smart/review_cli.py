@@ -414,7 +414,8 @@ def show_evidence(out, finding, text, identifiers):
 
 
 def render_finding(out, finding, number, approved):
-    status = ("blocked" if finding.severity == "BLOCKING" else "approved" if approved
+    skipped = finding.state == "skipped"
+    status = ("skipped" if skipped else "blocked" if finding.severity == "BLOCKING" else "approved" if approved
               else "review" if finding.severity == "REVIEW_REQUIRED" else "")
     out.group_heading(number, finding.title, status=status)
     if finding.path:
@@ -425,7 +426,9 @@ def render_finding(out, finding, number, approved):
         if edit.path != finding.path:
             suffix = " (new)" if edit.before is None else ""
             out.text(ui.filename(edit.path) + suffix, prefix="    ", role="file")
-    if finding.path or finding.edits:
+    if approved or skipped:
+        out.selection_badge(skipped=skipped, approved=approved)
+    if finding.path or finding.edits or approved or skipped:
         out.blank()
     out.warning(finding.severity, finding.explanation, indent="    ", approved=approved)
     if finding.commit:
@@ -433,12 +436,11 @@ def render_finding(out, finding, number, approved):
     out.text(finding.source, prefix="    ", role="file")
     if finding.action:
         out.text(finding.action, prefix="    ")
-    if finding.state != "outstanding":
+    if finding.state not in ("outstanding", "skipped"):
         out.text(finding.state.capitalize() + ".", prefix="    ",
                  role="success" if finding.state in ("applied", "resolved") else "file")
-    elif finding.edits:
-        out.text("Fix approved." if approved else "Proposed fix available.", prefix="    ",
-                 role="success" if approved else "file")
+    elif finding.edits and not approved and not skipped:
+        out.text("Proposed fix available.", prefix="    ", role="file")
 
 
 def run(repo, args, config, interactive, analyze):

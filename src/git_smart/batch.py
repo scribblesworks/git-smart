@@ -241,6 +241,12 @@ def schedule(groups, approved, has_staged, maximum, skipped=()):
     return decisions
 
 
+def plan_decisions(groups, selected, approved, has_staged, maximum, skipped):
+    chosen = schedule(selected, approved, has_staged, maximum, skipped)
+    return {group.id: "skipped" if group.id in skipped else chosen.get(group.id, "unselected")
+            for group in groups}
+
+
 def signature(unit):
     if unit.kind == "hunk":
         # Ignore hunk coordinates and function headings. Match the precise

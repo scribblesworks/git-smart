@@ -472,8 +472,12 @@ menu does not authorize transmitting withheld content.
 Warning review counts groups with an approval and groups still awaiting review.
 An approved warning still shows its explanation, recommended action, and affected
 paths. Its label is marked as acknowledged and the group number turns green in
-color terminals. Skipping clears that group's approval. Restoring it or
-reanalyzing requires a fresh approval where review is still required.
+color terminals when the group is explicitly approved. Use **Acknowledge warnings
+only** in warning details to record review. Acknowledgment can make an already
+selected group eligible without changing the selection.
+Skipped groups stay visible with a **Skipped by user** badge. Their warnings remain
+visible, and dependent groups show why they are deferred. Skipping clears approval.
+Open a skipped group and choose **Restore group** to return it to the plan.
 
 [Warning review before approval, after approval, and after revocation](docs/warning-approval-capture.txt) · [ANSI capture](docs/warning-approval-capture.ansi)
 

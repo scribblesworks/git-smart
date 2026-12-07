@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from . import commit, staging, warning_policy
 from .git import SmartError, decode
-from .safety import contains_secret, safe_path, sensitive_filename
+from .safety import contains_secret, safe_path, sensitive_change, sensitive_filename
 
 
 @dataclass
@@ -209,9 +209,9 @@ def prepare(response, catalog, has_staged, policy=None):
 def filter_units(units, patterns):
     withheld = {}
     for unit in units:
-        if contains_secret(unit.path) or contains_secret(decode(unit.preview)):
+        if contains_secret(unit.path) or sensitive_change(unit.path, decode(unit.preview), env_examples=True):
             withheld[unit.path] = "pattern"
-        elif sensitive_filename(unit.path, patterns):
+        elif sensitive_filename(unit.path, patterns, env_examples=True):
             withheld.setdefault(unit.path, "filename")
     return tuple(unit for unit in units if unit.path not in withheld), withheld
 

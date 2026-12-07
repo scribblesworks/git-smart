@@ -99,7 +99,7 @@ def analyze(action, args, config, context, paths, interactive, guidance="", *,
         planning.trace(args, "context", repair=repair, payload_bytes=len(payload.encode()),
                        limit_bytes=limit)
     check_context(payload, paths, paths if staged_paths is None else staged_paths,
-                  limit, exclusions, args.allow_sensitive)
+                  limit, exclusions, args.allow_sensitive, env_examples=action == "batch")
     if args.allow_sensitive:
         print("Warning: sensitive-content override enabled.", file=sys.stderr)
     subject = {"add": "working tree and index", "commit": "staged changes",

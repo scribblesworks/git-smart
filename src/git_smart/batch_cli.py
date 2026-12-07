@@ -405,7 +405,7 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
                     store.consume(draft)
                     raise SmartError(f"Saved session is stale and was removed. {problem}")
                 payload = json.dumps({"user_guidance": "", "untrusted_repository_data": context})
-                check_context(payload, paths, snapshot.staged_paths, context_limit, config[3], False)
+                check_context(payload, paths, snapshot.staged_paths, context_limit, config[3], False, env_examples=True)
                 response = reused.get("plan")
                 try:
                     validate(response, json.loads(schema))

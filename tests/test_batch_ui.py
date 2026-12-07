@@ -169,20 +169,43 @@ class BatchUIIntegrationTest(test_git_smart.GitFixture):
 
     def test_withheld_reason_and_sensitive_model_warning_redaction(self):
         self.write("a", "fixture\n")
-        self.write("service/.env.example", "# Placeholder values only\n")
+        self.write("service/.env", "# Placeholder values only\n")
         self.write("other.txt", "token = 'fixturecredential43210'\n")
         self.mode.write_text("model-sensitive")
         data = json.loads(self.cli("batch", "--auto", "--json").stdout)
-        self.assertEqual(data["withheld_reasons"], {"service/.env.example": "filename", "other.txt": "pattern"})
+        self.assertEqual(data["withheld_reasons"], {"service/.env": "filename", "other.txt": "pattern"})
         self.assertEqual(data["groups"][0]["warnings"][0]["severity"], "REVIEW_REQUIRED")
         self.assertNotIn("fixture-unknown-value", json.dumps(data))
-        self.assertNotIn(".env.example", self.capture.read_text())
+        self.assertNotIn("service/.env", self.capture.read_text())
         self.assertFalse(self.git("ls-files"))
         self.mode.write_text("misclassified-secret")
         data = json.loads(self.cli("batch", "--auto", "--json").stdout)
         self.assertEqual(data["groups"][0]["warnings"][0]["category"], "sensitive_content")
         self.assertNotIn("fixturecredential5566", json.dumps(data))
         self.assertFalse(self.git("ls-files"))
+
+    def test_batch_includes_env_example_and_withholds_credential_values(self):
+        safe = "service/.env.example"
+        unsafe = "other/.env.example"
+        self.write(safe, 'APP_PASSWORD=""\nAPI_TOKEN=\nAPP_PORT=8080\n')
+        self.write(unsafe, "APP_PASSWORD=x\n")
+        result = json.loads(self.cli("batch", "--dry-run", "--json").stdout)
+        self.assertEqual(result["withheld_reasons"], {unsafe: "pattern"})
+        self.assertIn(safe, self.capture.read_text())
+        self.assertNotIn(unsafe, self.capture.read_text())
+
+        self.cli("batch", "config", "set", "general.exclude", '["service/.env.example"]', "--yes")
+        self.write("README.md", "# Test project\n")
+        result = json.loads(self.cli("batch", "--dry-run", "--json").stdout)
+        self.assertEqual(result["withheld_reasons"][safe], "filename")
+        self.assertNotIn(safe, self.capture.read_text())
+        self.cli("batch", "config", "reset", "general.exclude", "--yes")
+
+        self.git("add", unsafe)
+        self.capture.unlink()
+        result = self.cli("batch", "--dry-run", "--json", code=2)
+        self.assertIn("Potentially sensitive input withheld", result.stdout)
+        self.assertFalse(self.capture.exists())
 
     def test_local_navigation_inspection_approval_edit_and_safe_default(self):
         self.changes()

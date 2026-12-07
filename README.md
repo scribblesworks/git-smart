@@ -462,9 +462,10 @@ warning does not change the rules for sensitive content, repository state,
 patch validation, or publication.
 
 The plan distinguishes sensitive filename matches from possible credential
-patterns. A filename match alone is a precaution. Common templates such as
-`.env.example` remain covered. Withheld paths are omitted from the request
-and plan. Inspect them locally and use `--allow-sensitive` only if you intend
+patterns. Batch planning can include `.env.example` files when their changes
+pass local credential checks and do not match a configured sensitive path
+pattern. Leave credentials blank in templates. Withheld paths are omitted
+from the request and plan. Inspect them locally and use `--allow-sensitive` only if you intend
 to send the affected context to the backend. Approving a group in the warning
 menu does not authorize transmitting withheld content.
 

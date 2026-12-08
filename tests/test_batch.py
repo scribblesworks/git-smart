@@ -228,6 +228,49 @@ fi''')
                 self.assertEqual(self.remote_head(remote), self.git("rev-parse", "HEAD"))
             self.write("c", "extra\n")
 
+    def test_enable_publication_from_plan_without_push_flag(self):
+        self.seed({"base": "initial\n"})
+        remote = self.bare()
+        self.edits()
+        output = self.terminal("batch", [("Selection [Q]", "p"), ("Selection [Q]", "a"),
+                                         ("Selection [L]", "p")])
+        self.assertIn("Publication enabled for this run", output)
+        self.assertIn("Publication pushed", output)
+        self.assertEqual(self.remote_head(remote), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+
+    def test_withheld_path_can_be_added_locally_without_ai_or_publication(self):
+        self.seed({"base": "initial\n"})
+        remote = self.bare()
+        baseline = self.remote_head(remote)
+        self.write("service/.env", "APP_TOKEN=opaque-fixture-value\n")
+        output = self.terminal("batch", [
+            ("Selection [Q]", "p"), ("Selection [Q]", "h"), ("Path number [B]", "1"),
+            ("Selection [B]", "b"), ("Add this path for a local commit?", "y"), ("Selection [Q]", "v"),
+            ("Selection [Q]", "a"),
+        ], code=3)
+        self.assertIn("Local only", output)
+        self.assertIn("Push and Save and exit are unavailable for this run.", output)
+        self.assertIn("Save and exit is unavailable after a withheld path is added locally.", output)
+        self.assertIn("Publication blocked", output)
+        self.assertEqual(self.git("show", "HEAD:service/.env"), b"APP_TOKEN=opaque-fixture-value\n")
+        self.assertEqual(self.remote_head(remote), baseline)
+        self.assertFalse(self.capture.exists())
+
+    def test_withheld_path_stays_out_of_ai_context_in_a_mixed_plan(self):
+        self.seed({"base": "initial\n"})
+        self.write("ordinary.txt", "ordinary change\n")
+        self.write(".env", "APP_TOKEN=opaque-fixture-value\n")
+        self.terminal("batch", [
+            ("Selection [Q]", "h"), ("Path number [B]", "1"), ("Selection [B]", "b"),
+            ("Add this path for a local commit?", "y"), ("Selection [Q]", "a"),
+        ])
+        self.assertEqual(self.capture.with_suffix(".calls").read_text(), "call\n")
+        self.assertNotIn("opaque-fixture-value", self.capture.read_text())
+        self.assertNotIn('".env"', self.capture.read_text())
+        self.assertEqual(self.git("log", "-2", "--format=%s").splitlines(),
+                         [b"chore: apply locally reviewed change", b"fix(batch): apply change 1"])
+
     def test_native_push_shows_remote_rejection_and_keeps_commits_local(self):
         self.seed({"base": "initial\n"})
         remote = self.bare()

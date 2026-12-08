@@ -29,6 +29,25 @@ class PlanView:
         self.withheld, self.excluded, self.ungrouped = withheld or {}, excluded, ungrouped
         self.warnings, self.limit = warnings, limit
         self.out = display or ui.Display()
+        self.local_ids = set()
+
+    def add_local_group(self, path):
+        units = [unit for unit in self.snapshot.units if unit.path == path]
+        key = f"local-withheld-{len(self.groups) + 1}"
+        group = batch.Group(key, "Local sensitive change", tuple(unit.id for unit in units), (), False,
+                            "chore: apply locally reviewed change\n", [])
+        self.groups.append(group)
+        self.local_ids.add(key)
+        self.numbers[key] = len(self.groups)
+        self.number_width = len(str(len(self.groups))) + 2
+        self.by_id[key] = group
+        self.units.update((unit.id, unit) for unit in units)
+        self.totals[path] = len(units)
+        return group
+
+    def remaining_withheld(self):
+        added = {self.units[key].path for group_id in self.local_ids for key in self.by_id[group_id].units}
+        return [path for path in self.withheld if path not in added]
 
     def files(self, group, compact):
         files = defaultdict(list)
@@ -111,6 +130,8 @@ class PlanView:
             self.out.text(f"Deferred: {STATUS[decision]}.", prefix=indent, role="dependency")
         elif decision == "unselected":
             self.out.text("Not selected", prefix=indent, role="file")
+        if group.id in self.local_ids:
+            self.out.text("Local only · Withheld from AI", prefix=indent, role="file")
 
     def plan(self, decisions, *, verbose=False, compact=True, approved=(), explicit=None):
         explicit = approved if explicit is None else explicit
@@ -196,7 +217,7 @@ class PlanView:
                                else "matched a possible credential pattern")
                 out.text(f"{ui.filename(path)} ({explanation})", prefix="  ", role="file")
             out.blank()
-            out.text("These paths were kept out of AI analysis and the commit plan. Inspect them locally. "
+            out.text("These paths were kept out of AI analysis. Paths added locally are labeled in the plan. "
                      "Use --allow-sensitive only if you intend to authorize transmission.")
         for paths, label in ((self.excluded, "Excluded paths"), (self.ungrouped, "Ungrouped paths")):
             if paths:
@@ -264,7 +285,7 @@ def indices(numbers, size):
     return result if len(set(result)) == len(result) and all(0 <= n < size for n in result) else None
 
 
-def main_menu(view, eligible, *, save=False):
+def main_menu(view, eligible, *, save=False, local=False, publish=None):
     actions = []
     if eligible:
         actions.append(("A", f"Execute eligible commits ({eligible})"))
@@ -273,6 +294,10 @@ def main_menu(view, eligible, *, save=False):
         actions.append(("W", "Review warnings"))
     actions.extend((("D", "Inspect diff"), ("E", "Edit commit message"),
                     ("R", "Reanalyze changes"), ("Q", "Cancel")))
+    if local:
+        actions.insert(-1, ("H", "Review withheld paths"))
+    if publish is not None:
+        actions.insert(-1, ("P", "Disable publication" if publish else "Enable publication"))
     if save:
         actions.insert(-1, ("V", "Save and exit"))
     view.out.actions(actions)
@@ -283,14 +308,17 @@ def main_menu(view, eligible, *, save=False):
 class Review:
     """Keep decisions independent of the stack of rendered views."""
 
-    def __init__(self, repo, groups, view, maximum, screens, verbose, *, saved=None, save=None, on_execute=None):
+    def __init__(self, repo, groups, view, maximum, screens, verbose, *, saved=None, save=None, on_execute=None,
+                 local=False, publish=None):
         self.repo, self.groups, self.view = repo, groups, view
         self.screens, self.maximum, self.verbose = screens, maximum, verbose
         self.stack = [("plan", None)]
         self.selected, self.skipped, self.approved, self.explicit = (
             saved if saved is not None else (groups, set(), set(), set()))
+        self.selected = list(self.selected)
         self.save = save
         self.on_execute = on_execute
+        self.local, self.publish = local, publish
         self.notice = ""
 
     def ask(self, render, label, default="b"):
@@ -353,13 +381,20 @@ class Review:
             self.view.plan(decisions, approved=self.approved, explicit=self.explicit, verbose=self.verbose)
             if self.selected != self.groups:
                 self.render_order()
-            main_menu(self.view, eligible, save=self.save is not None)
+            if self.view.local_ids:
+                self.view.out.control_text("Local-only plan: Push and Save and exit are unavailable for this run.")
+            main_menu(self.view, eligible, save=self.save is not None and not self.view.local_ids,
+                      local=self.local and bool(self.view.remaining_withheld()),
+                      publish=self.publish if not self.view.local_ids or self.publish else None)
 
         answer = self.ask(render, "Selection [Q]: ", "q")
         action, *numbers = answer or ["q"]
         if action in ("q", "r") and not numbers:
             return action, set()
-        if action == "v" and self.save is not None and not numbers:
+        if action == "v" and self.view.local_ids and not numbers:
+            self.notice = "Save and exit is unavailable after a withheld path is added locally."
+            return None
+        if action == "v" and self.save is not None and not self.view.local_ids and not numbers:
             try:
                 with self.screens.suspended():
                     self.save(self.selected, self.skipped, self.approved, self.explicit)
@@ -369,8 +404,19 @@ class Review:
                 return None
         if action == "a" and eligible and not numbers:
             if self.on_execute is not None:
-                self.on_execute(self.selected, self.skipped, self.approved, self.explicit)
+                self.on_execute(self.selected, self.skipped, self.approved, self.explicit, self.publish)
             return [group for group in self.selected if group.id not in self.skipped], self.approved
+        if action == "p" and self.publish is not None and not numbers:
+            if self.view.local_ids and not self.publish:
+                self.notice = "Publication is unavailable after a withheld path is added locally."
+                return None
+            self.publish = not self.publish
+            self.notice = ("Publication enabled for this run. You will review outgoing commits before pushing."
+                           if self.publish else "Publication disabled for this run.")
+            return None
+        if action == "h" and self.local and self.view.remaining_withheld() and not numbers:
+            self.stack.append(("withheld", None))
+            return None
         if action == "i" and not numbers:
             remaining = [group for group in self.selected if not group.blocked]
             if remaining:
@@ -418,7 +464,42 @@ class Review:
 
     def diff(self, group):
         ui.review_diff(self.screens, self.repo, self.view.diff(group),
-                       f"Complete diff for group [{self.view.numbers[group.id]}]")
+                       f"Complete diff for group [{self.view.numbers[group.id]}]",
+                       local_only=group.id in self.view.local_ids)
+
+    def withheld(self):
+        paths = self.view.remaining_withheld()
+
+        def render():
+            self.view.out.heading("Review withheld paths")
+            for number, path in enumerate(paths, 1):
+                self.view.out.text(ui.filename(path), prefix=f"  [{number}] ")
+            self.view.out.actions((("B", "Return to plan"),))
+
+        answer = self.ask(render, "Path number [B]: ")
+        if answer in (["b"], ["q"]):
+            self.stack.pop()
+            return
+        picked = indices(answer, len(paths))
+        if picked is None or len(picked) != 1:
+            self.notice = "Choose one displayed path or return to the plan."
+            return
+        path = paths[picked[0]]
+        units = [unit for unit in self.view.snapshot.units if unit.path == path]
+        diff = ui.selected_diff(staging.selected_patch(units), [unit for unit in units if unit.kind == "new"])
+        ui.review_diff(self.screens, self.repo, diff, "Local diff · " + ui.filename(path), local_only=True)
+
+        def confirm():
+            self.view.out.heading("Add withheld path to local plan")
+            self.view.out.text(ui.filename(path))
+            self.view.out.text("Commits from this plan will stay local. Push and Save and exit will be unavailable.")
+            self.view.out.text("Committing can retain credentials in Git history.")
+
+        if self.ask(confirm, "Add this path for a local commit? [y/N]: ", "n") == ["y"]:
+            group = self.view.add_local_group(path)
+            self.selected = [*self.selected, group]
+            self.explicit.add(group.id)
+            self.stack.pop()
 
     def inspect_selection(self, action, numbers):
         picked = indices(numbers, len(self.groups))
@@ -567,10 +648,14 @@ class Review:
                 self.choose(kind, payload)
             elif kind == "warnings":
                 self.warnings()
+            elif kind == "withheld":
+                self.withheld()
             else:
                 self.group(kind, payload)
 
 
-def approve(repo, groups, view, maximum, *, style="screen", verbose=False, diff=None, saved=None, save=None, on_execute=None):
+def approve(repo, groups, view, maximum, *, style="screen", verbose=False, diff=None, saved=None, save=None,
+            on_execute=None, local=False, publish=None):
     with Screens(style, diff=diff) as screens:
-        return Review(repo, groups, view, maximum, screens, verbose, saved=saved, save=save, on_execute=on_execute).run()
+        return Review(repo, groups, view, maximum, screens, verbose, saved=saved, save=save, on_execute=on_execute,
+                      local=local, publish=publish).run()

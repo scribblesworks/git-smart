@@ -74,13 +74,13 @@ def selected_diff(patch, additions):
     return "".join(sections)
 
 
-def review_diff(screens, repo, value, title="Complete diff", *, changes=True):
+def review_diff(screens, repo, value, title="Complete diff", *, changes=True, local_only=False):
     preferences = screens.diff_preferences
     value = "\n".join(line.expandtabs(4) for line in clean(safe_path(value)).split("\n"))
     supported = screens.supported
     color_allowed = supported and "NO_COLOR" not in os.environ
     renderer = preferences.get("renderer", "auto")
-    command = configured_pager(repo) if supported else ""
+    command = configured_pager(repo) if supported and not local_only else ""
     pager_available = bool(command and command != "cat")
     colors = None
     git_colors = True

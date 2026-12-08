@@ -476,9 +476,12 @@ The plan distinguishes sensitive filename matches from possible credential
 patterns. Batch planning can include `.env.example` files when their changes
 pass local credential checks and do not match a configured sensitive path
 pattern. Leave credentials blank in templates. Withheld paths are omitted
-from the request and plan. Inspect them locally and use `--allow-sensitive` only if you intend
-to send the affected context to the backend. Approving a group in the warning
-menu does not authorize transmitting withheld content.
+from the AI request. In a fresh interactive plan, choose **[H] Review
+withheld paths** to inspect a path and add it as a separate local commit
+group. Adding a withheld path disables saving and publishing that plan.
+Committing sensitive files can retain their contents in Git history.
+Use `--allow-sensitive` only if you intend to send the affected context to
+the backend.
 
 Warning review counts groups with an approval and groups still awaiting review.
 An approved warning still shows its explanation, recommended action, and affected
@@ -615,7 +618,9 @@ including when it differs from the local name. Use `--set-upstream` to
 authorize remote branch creation. After a verified push, Git Smart uses
 Git to set local tracking for a branch with no upstream.
 
-Interactive mode previews outgoing commits and asks whether to push.
+Choose **[P] Enable publication** in the interactive plan if you started
+without `--push`. Publication applies to this run. Interactive mode
+previews outgoing commits and asks whether to push.
 Automatic mode requires `--include-existing-commits` if the push would
 include commits from before this run. Before and after the batch, Git Smart
 checks the remote's advertised tip and validates that it is a known ancestor.

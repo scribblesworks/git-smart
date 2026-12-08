@@ -120,7 +120,7 @@ def finish_publication(repo, args, info, target, base, head, completed, auto, in
         return 3
 
 
-def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate, *, journal=None, recovered=None, publish_target=None, skipped=(), explicit=()):
+def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, limit, branch, data, show_commit_output, regenerate, *, journal=None, recovered=None, publish_target=None, skipped=(), explicit=(), local_ids=()):
     remaining = {unit.id: unit for unit in snapshot.units}
     pending = {group.id: {"id": group.id, "status": "pending"} for group in groups}
     data["results"] = list(pending.values())
@@ -203,7 +203,7 @@ def execute_groups(repo, args, snapshot, groups, selected, approvals, maximum, l
                 batch.reconcile(remaining, staging.StagePlan.capture(repo, limit, snapshot.excluded))
                 if not args.json and not args.presentation.silent and group.units:
                     ui.Display().text("Staged " + ui.count_label(len(group.units), "unit") + ".", prefix="    ")
-                if journal is not None and prepared.transformed:
+                if (journal is not None or local_ids) and prepared.transformed:
                     raise SmartError("A Git filter changed the selected content. Review the staged changes and reanalyze.")
                 proposed = regenerate(staged) if prepared.transformed else group.message
                 if journal is not None:
@@ -520,7 +520,9 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
         data["execution_approvals"] = sorted(explicit)
         data["warning_acknowledgments"] = sorted(approvals)
         data["withheld_reasons"] = {safe_path(path): reason for path, reason in findings.items()}
-        if not args.json and not (execute and interactive and groups):
+        offer_local = bool(withheld and draft is None and not staged_exclusions)
+        review_plan = execute and interactive and bool(groups or offer_local)
+        if not args.json and not review_plan:
             if not (args.presentation.silent and execute and not interactive) or args.verbose or args.debug:
                 view.plan(decisions, verbose=args.verbose or args.debug, approved=approvals, explicit=explicit)
             else:
@@ -531,15 +533,17 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
             args.presentation.remark("analysis_complete")
         execution_review = None
 
-        def remember(selection, skipped, approvals, explicit):
-            nonlocal execution_review
+        def remember(selection, skipped, approvals, explicit, publish):
+            nonlocal execution_review, push
             execution_review = selection, skipped, approvals, explicit
+            push = publish
 
-        if execute and interactive and groups:
+        if review_plan:
             selected, approvals = batch_view.approve(
                 repo, groups, view, maximum, style=args.navigation_style,
                 verbose=args.verbose or args.debug, diff=args.diff_preferences, saved=saved,
                 save=save if response is not None and not args.allow_sensitive else None, on_execute=remember,
+                local=offer_local, publish=push,
             )
             if selected == "r":
                 draft = None
@@ -556,13 +560,18 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
                     print("Batch cancelled.\nNo changes were staged or committed by Git Smart.")
                 args.presentation.remark("cancelled")
                 return 130
+            data["groups"].extend({"id": group.id, "units": [], "local_only": True}
+                                  for group in groups if group.id in view.local_ids)
         else:
             selected = [group for group in selected if group.id not in skipped]
         break
 
     can_execute = execute and not staged_exclusions and (bool(groups) or push)
     target, base = None, b""
-    if push:
+    if push and view.local_ids:
+        info = {"status": "blocked", "remote": remote, "reason": "This plan includes a path withheld from AI."}
+        data["publication"] = info
+    elif push:
         with external(activity=args.activity, restore_cursor=not args.json):
             info, target, base = publication_preview(repo, args, remote, snapshot.head, not can_execute)
         if info["status"] == "preview":
@@ -622,7 +631,7 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
     code, head, done = execute_groups(repo, args, snapshot, groups, selected, approvals, maximum,
                                      context_limit, branch, data, show_commit_output, regenerate,
                                      journal=journal, publish_target=publication_stamp(target) if push else None,
-                                     skipped=skipped, explicit=explicit)
+                                     skipped=skipped, explicit=explicit, local_ids=view.local_ids)
     if code or done:
         store.remove_cache()
         if (journal is None and interrupted and interrupted.get("execution") is None
@@ -674,7 +683,8 @@ def run_batch(repo, args, config, interactive, locks, *, analyze, local_paths, s
         journal.write()
     if push:
         if code or withheld or (snapshot.staged and not done):
-            info.update(status="blocked", reason="Batch safety checks, interrupted work, or unresolved index prevented publication.")
+            info.update(status="blocked", reason=info.get("reason") or
+                        "Batch safety checks, interrupted work, or unresolved index prevented publication.")
             code = code or 3
         else:
             completed = {item["commit"] for item in data["results"] if item["id"] in done}
